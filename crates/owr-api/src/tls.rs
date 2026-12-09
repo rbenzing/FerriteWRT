@@ -3,8 +3,8 @@
 //! On first boot [`ensure_cert`] generates a P-384 key and a 10-year self-signed
 //! certificate signed with ECDSA and SHA-384 (CN `ferritewrt`, SAN `ferritewrt.lan`,
 //! `ferritewrt` + the caller's extra names or addresses, e.g. the LAN IP) and stores them
-//! atomically under the TLS directory. An existing certificate and key are reused whatever
-//! their curve (earlier builds generated P-256). The SHA-256 [`fingerprint_sha256`] lets the UI
+//! atomically under the TLS directory. An existing certificate and key are reused, P-256 or
+//! P-384 (earlier builds generated P-256). The SHA-256 [`fingerprint_sha256`] lets the UI
 //! show what to pin. Crypto comes from the pure-Rust graviola provider (no ring/aws-lc).
 
 use std::fs;

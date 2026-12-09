@@ -4,7 +4,9 @@
 //! bundle into init's private staging directory, verifies it against the release key the
 //! image ships and plans the writes, so a bad bundle is refused with nothing stopped.
 //! [`run`] runs in [`super::shutdown::finish`] after every other process is gone: it prunes
-//! the overlay (settings stay), locks init in memory, writes the partitions and returns so
+//! the overlay (settings stay), writes the factory-reset marker if asked, removes the HTTPS
+//! key and certificate from the settings when the target is v0.3.0-rc.2 or older
+//! ([`apply::remove_tls_pair`]), locks init in memory, writes the partitions and returns so
 //! the shutdown can reboot.
 
 use std::fs;

@@ -32,10 +32,10 @@ kernel or the kept C daemons, and side channels on the SoC.
   accepted. `ct state invalid` is dropped. Port forwards are explicit per-rule.
 - **Management plane is LAN-only, HTTPS-only**: the API binds to the LAN bridge
   address, serves TLS 1.2/1.3 with AES-256-GCM only, with the hybrid post-quantum key
-  exchange `X25519MLKEM768` for clients that rank it first (current desktop browsers do)
-  and a classical fallback, using a locally generated P-384 certificate (P-256 on a router
-  set up with an earlier build) whose SHA-256 fingerprint is shown in the UI for pinning.
-  No plaintext HTTP in production.
+  exchange `X25519MLKEM768` for clients that rank it first (current Chrome, Edge and
+  Firefox do) and a classical fallback, using a locally generated P-384 certificate (P-256
+  on a router set up with an earlier build) whose SHA-256 fingerprint is shown in the UI
+  for pinning. No plaintext HTTP in production.
 - **Authentication**: argon2id password hashes (OWASP parameters), no default
   password (first boot forces setup with a 12+ character minimum), constant-time
   verification path for unknown users, per-user and per-IP rate limits, sessions in

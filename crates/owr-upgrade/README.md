@@ -53,7 +53,9 @@ for such a target `apply::remove_tls_pair` removes `server.key` and `server.crt`
 `/etc/ferritewrt/tls` from the upper layer (whatever their curve; a missing file is not an
 error), and the older build generates its own pair on first start. `owr-init` runs it after
 the prune and before the first write; any other error aborts the upgrade with nothing
-written.
+written. If the write then fails or is aborted after the pair was removed, the router stays
+on its current build, which generates a new pair at its next start, so the browser shows its
+new-certificate warning once.
 
 ## Who calls it
 
