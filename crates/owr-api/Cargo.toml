@@ -40,7 +40,7 @@ tokio-rustls = { workspace = true, features = ["tls12", "logging"] }
 rustls.workspace = true
 rustls-graviola.workspace = true
 rustls-pki-types.workspace = true
-p256.workspace = true
+p384.workspace = true
 x509-cert = { workspace = true, features = ["hazmat"] }
 argon2.workspace = true
 rand.workspace = true
@@ -58,6 +58,7 @@ rtnetlink.workspace = true
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
+p256.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

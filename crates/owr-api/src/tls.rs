@@ -1,9 +1,10 @@
 //! Self-signed certificate management and rustls server configuration.
 //!
-//! On first boot [`ensure_cert`] generates a P-256 key and a 10-year self-signed
-//! certificate (CN `ferritewrt`, SAN `ferritewrt.lan`, `ferritewrt` + the caller's extra names or
-//! addresses, e.g. the LAN IP) and stores them
-//! atomically under the TLS directory. The SHA-256 [`fingerprint_sha256`] lets the UI
+//! On first boot [`ensure_cert`] generates a P-384 key and a 10-year self-signed
+//! certificate signed with ECDSA and SHA-384 (CN `ferritewrt`, SAN `ferritewrt.lan`,
+//! `ferritewrt` + the caller's extra names or addresses, e.g. the LAN IP) and stores them
+//! atomically under the TLS directory. An existing certificate and key are reused whatever
+//! their curve (earlier builds generated P-256). The SHA-256 [`fingerprint_sha256`] lets the UI
 //! show what to pin. Crypto comes from the pure-Rust graviola provider (no ring/aws-lc).
 
 use std::fs;
@@ -13,12 +14,13 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use p256::ecdsa::{DerSignature, SigningKey};
-use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
+use p384::ecdsa::{DerSignature, SigningKey};
+use p384::pkcs8::{EncodePrivateKey, LineEnding};
 use rand::RngExt;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls_graviola::{kx, suites};
+use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
@@ -85,12 +87,15 @@ pub fn install_crypto_provider() {
 }
 
 /// Return the server certificate and key from `dir`, generating them if either file is
-/// missing. The key is written with mode 0600, the certificate with 0644.
+/// missing: a P-384 key and a certificate signed with ECDSA and SHA-384. The key is written
+/// with mode 0600, the certificate with 0644.
 ///
 /// A generated certificate lists `ferritewrt.lan`, `ferritewrt` and every entry of
 /// `extra_sans` (IP addresses become IP SANs, anything else a DNS name), at most
-/// [`MAX_EXTRA_SANS`] of them. An existing certificate is reused unchanged, so a changed
-/// LAN address only shows up in the certificate after it is regenerated (factory reset).
+/// [`MAX_EXTRA_SANS`] of them. An existing certificate is reused unchanged, whatever its
+/// curve (a PKCS#8 key of any curve rustls supports; earlier builds generated P-256), so a
+/// changed LAN address only shows up in the certificate after it is regenerated (factory
+/// reset).
 pub fn ensure_cert(
     dir: &Path,
     extra_sans: &[String],
@@ -159,16 +164,19 @@ fn load(cert_path: &Path, key_path: &Path) -> Result<(CertDer, PrivateKeyDer<'st
     let cert = Certificate::from_pem(read(cert_path)?.as_bytes()).map_err(crypto)?;
     let cert_der = CertificateDer::from(cert.to_der().map_err(crypto)?);
     enforce_key_mode(key_path)?;
-    let key = SigningKey::from_pkcs8_pem(&read(key_path)?).map_err(crypto)?;
-    let key_der = key.to_pkcs8_der().map_err(crypto)?;
-    let key_der = PrivatePkcs8KeyDer::from(key_der.as_bytes().to_vec());
+    // Any PKCS#8 key, whatever its curve (earlier builds generated P-256): rustls checks
+    // that it is a usable signing key when `server_config` builds the configuration.
+    let key_der = PrivatePkcs8KeyDer::from_pem_slice(read(key_path)?.as_bytes()).map_err(crypto)?;
     Ok((cert_der, PrivateKeyDer::Pkcs8(key_der)))
 }
 
 /// Generate `(certificate PEM, private key PEM)`.
 fn generate_pem(extra_sans: &[String]) -> Result<(String, zeroize::Zeroizing<String>), TlsError> {
     let key = random_signing_key()?;
-    let cert = build_certificate(&key, extra_sans)?;
+    let spki = SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).map_err(crypto)?;
+    let cert = certificate_builder(spki, extra_sans)?
+        .build::<_, DerSignature>(&key)
+        .map_err(crypto)?;
     let cert_pem = cert.to_pem(LineEnding::LF).map_err(crypto)?;
     let key_pem = key.to_pkcs8_pem(LineEnding::LF).map_err(crypto)?;
     Ok((cert_pem, key_pem))
@@ -176,15 +184,15 @@ fn generate_pem(extra_sans: &[String]) -> Result<(String, zeroize::Zeroizing<Str
 
 fn random_signing_key() -> Result<SigningKey, TlsError> {
     let mut rng = rand::rng();
-    // A random 32-byte string is outside the curve order with probability ~2^-32.
+    // A random 48-byte string is outside the P-384 group order with probability ~2^-194.
     for _ in 0..8 {
-        let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+        let mut bytes = zeroize::Zeroizing::new([0u8; 48]);
         rng.fill(&mut bytes[..]);
         if let Ok(key) = SigningKey::from_slice(&bytes[..]) {
             return Ok(key);
         }
     }
-    Err(TlsError::Crypto("could not generate a P-256 key".into()))
+    Err(TlsError::Crypto("could not generate a P-384 key".into()))
 }
 
 /// Self-signed profile (issuer = subject) that adds no extensions of its own; the
@@ -246,7 +254,12 @@ fn subject_alt_name(extra_sans: &[String]) -> Result<SubjectAltName, TlsError> {
     Ok(SubjectAltName(names))
 }
 
-fn build_certificate(key: &SigningKey, extra_sans: &[String]) -> Result<Certificate, TlsError> {
+/// The builder for our self-signed certificate (serial, validity, subject, extensions) for
+/// the public key `spki`; the caller signs it.
+fn certificate_builder(
+    spki: SubjectPublicKeyInfoOwned,
+    extra_sans: &[String],
+) -> Result<CertificateBuilder<SelfSigned>, TlsError> {
     let mut serial_bytes = [0u8; 16];
     rand::rng().fill(&mut serial_bytes);
     // Positive and non-zero leading byte, as required for an ASN.1 INTEGER serial.
@@ -268,7 +281,6 @@ fn build_certificate(key: &SigningKey, extra_sans: &[String]) -> Result<Certific
     );
 
     let subject = Name::from_str("CN=ferritewrt").map_err(crypto)?;
-    let spki = SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).map_err(crypto)?;
 
     // Self-signed (issuer = subject), only the extensions we list explicitly.
     let mut builder =
@@ -288,7 +300,7 @@ fn build_certificate(key: &SigningKey, extra_sans: &[String]) -> Result<Certific
     builder
         .add_extension(&subject_alt_name(extra_sans)?)
         .map_err(crypto)?;
-    builder.build::<_, DerSignature>(key).map_err(crypto)
+    Ok(builder)
 }
 
 /// The crypto provider of the HTTPS server: graviola, narrowed to this policy.
@@ -514,6 +526,118 @@ mod tests {
         let cfg = server_config(cert, key).unwrap();
         assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec()]);
         assert!(load_server_config(dir.path(), &[]).is_ok());
+    }
+
+    /// The named curve of the certificate's public key.
+    fn curve_of(der: &CertDer) -> x509_cert::der::oid::ObjectIdentifier {
+        parse_certificate(der)
+            .unwrap()
+            .tbs_certificate()
+            .subject_public_key_info()
+            .algorithm
+            .parameters
+            .as_ref()
+            .unwrap()
+            .decode_as()
+            .unwrap()
+    }
+
+    #[test]
+    fn new_certificates_are_p384_signed_with_sha384() {
+        use x509_cert::der::oid::db::rfc5912::{ECDSA_WITH_SHA_384, SECP_384_R_1};
+        let dir = tempfile::tempdir().unwrap();
+        let (der, _) = ensure_cert(dir.path(), &[]).unwrap();
+        assert_eq!(curve_of(&der), SECP_384_R_1);
+        let cert = parse_certificate(&der).unwrap();
+        assert_eq!(cert.signature_algorithm().oid, ECDSA_WITH_SHA_384);
+        assert_eq!(cert.tbs_certificate().signature().oid, ECDSA_WITH_SHA_384);
+    }
+
+    /// A TLS handshake in memory between `server` and a client that trusts exactly `cert`,
+    /// limited to `versions`; the protocol version the client negotiated.
+    fn handshake(
+        cert: &CertDer,
+        server: ServerConfig,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> Result<rustls::ProtocolVersion, rustls::Error> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.clone())?;
+        let client = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls_graviola::default_provider(),
+        ))
+        .with_protocol_versions(versions)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let name = rustls_pki_types::ServerName::try_from("ferritewrt.lan").unwrap();
+        let mut client =
+            rustls::Connection::from(rustls::ClientConnection::new(Arc::new(client), name)?);
+        let mut server = rustls::Connection::from(rustls::ServerConnection::new(Arc::new(server))?);
+        // A handshake takes a few flights; a bound turns a stall into a failure, not a hang.
+        for _ in 0..10 {
+            if !(client.is_handshaking() || server.is_handshaking()) {
+                return client
+                    .protocol_version()
+                    .ok_or_else(|| rustls::Error::General("no protocol version".into()));
+            }
+            transfer(&mut client, &mut server)?;
+            transfer(&mut server, &mut client)?;
+        }
+        Err(rustls::Error::General("handshake did not complete".into()))
+    }
+
+    /// Move every pending TLS record from `from` to `to` and let `to` process them.
+    fn transfer(
+        from: &mut rustls::Connection,
+        to: &mut rustls::Connection,
+    ) -> Result<(), rustls::Error> {
+        let mut bytes = Vec::new();
+        while from.wants_write() {
+            from.write_tls(&mut bytes).unwrap();
+        }
+        let mut pending = bytes.as_slice();
+        while !pending.is_empty() {
+            to.read_tls(&mut pending).unwrap();
+            to.process_new_packets()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_certificate_from_an_earlier_release_is_kept_and_still_serves() {
+        use p256::elliptic_curve::Generate as _;
+        use p256::pkcs8::EncodePrivateKey as _;
+        use x509_cert::der::oid::db::rfc5912::SECP_256_R_1;
+        let dir = tempfile::tempdir().unwrap();
+        let (cert_path, key_path) = (dir.path().join(CERT_FILE), dir.path().join(KEY_FILE));
+
+        // What an earlier release generated: a P-256 key, the certificate signed with
+        // ECDSA and SHA-256, both stored as PEM.
+        let old_key = p256::ecdsa::SigningKey::generate_from_rng(&mut rand::rng());
+        let spki = SubjectPublicKeyInfoOwned::from_key(old_key.verifying_key()).unwrap();
+        let old_cert = certificate_builder(spki, &[])
+            .unwrap()
+            .build::<_, p256::ecdsa::DerSignature>(&old_key)
+            .unwrap();
+        let cert_pem = old_cert.to_pem(LineEnding::LF).unwrap();
+        let key_pem = old_key.to_pkcs8_pem(LineEnding::LF).unwrap();
+        persist(&key_path, key_pem.as_bytes(), 0o600).unwrap();
+        persist(&cert_path, cert_pem.as_bytes(), 0o644).unwrap();
+
+        // Loaded as it is: same certificate, neither file rewritten.
+        let (cert, key) = ensure_cert(dir.path(), &[]).unwrap();
+        assert_eq!(cert.as_ref(), old_cert.to_der().unwrap().as_slice());
+        assert_eq!(curve_of(&cert), SECP_256_R_1);
+        assert_eq!(fs::read_to_string(&cert_path).unwrap(), cert_pem);
+        assert_eq!(fs::read_to_string(&key_path).unwrap(), *key_pem);
+
+        // And it still serves, over TLS 1.3 and TLS 1.2.
+        for (version, negotiated) in [
+            (&rustls::version::TLS13, rustls::ProtocolVersion::TLSv1_3),
+            (&rustls::version::TLS12, rustls::ProtocolVersion::TLSv1_2),
+        ] {
+            let config = server_config(cert.clone(), key.clone_key()).unwrap();
+            assert_eq!(handshake(&cert, config, &[version]).unwrap(), negotiated);
+        }
     }
 
     #[test]

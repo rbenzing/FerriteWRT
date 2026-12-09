@@ -81,9 +81,10 @@ logged. Backend error text (`Unavailable`/`Internal`) is logged, never sent to c
 
 ## TLS
 
-`tls::ensure_cert(dir, extra_sans)` creates `server.key` (0600) and `server.crt` (0644) on first use: P-256,
+`tls::ensure_cert(dir, extra_sans)` creates `server.key` (0600) and `server.crt` (0644) on first use: P-384 (ECDSA with SHA-384),
 CN `ferritewrt`, SAN `ferritewrt.lan`, `ferritewrt` plus `extra_sans` (IPs become IP SANs; `--dev` passes
-`127.0.0.1`, production passes the LAN address), 10 years. An existing certificate is reused as is. Loading
+`127.0.0.1`, production passes the LAN address), 10 years. An existing certificate is reused as is,
+whatever its curve (earlier builds generated P-256). Loading
 a key that group/others can read chmods it to 0600 and warns. `tls::fingerprint_sha256` gives the pin.
 
 The server speaks TLS 1.3 and 1.2 and offers AES-256-GCM only (`TLS_AES_256_GCM_SHA384`,

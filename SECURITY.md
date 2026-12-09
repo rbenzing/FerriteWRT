@@ -33,7 +33,7 @@ kernel or the kept C daemons, and side channels on the SoC.
 - **Management plane is LAN-only, HTTPS-only**: the API binds to the LAN bridge
   address, serves TLS 1.2/1.3 with AES-256-GCM only and a hybrid post-quantum key
   exchange (`X25519MLKEM768`, with a classical fallback for clients without it), using a
-  locally generated P-256 certificate whose SHA-256 fingerprint is shown in the UI for
+  locally generated P-384 certificate whose SHA-256 fingerprint is shown in the UI for
   pinning. No plaintext HTTP in production.
 - **Authentication**: argon2id password hashes (OWASP parameters), no default
   password (first boot forces setup with a 12+ character minimum), constant-time
