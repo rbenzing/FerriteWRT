@@ -86,6 +86,9 @@ CN `ferritewrt`, SAN `ferritewrt.lan`, `ferritewrt` plus `extra_sans` (IPs becom
 `127.0.0.1`, production passes the LAN address), 10 years. An existing certificate is reused as is,
 whatever its curve (earlier builds generated P-256). Loading
 a key that group/others can read chmods it to 0600 and warns. `tls::fingerprint_sha256` gives the pin.
+Builds up to v0.3.0-rc.2 cannot read a P-384 key: the upgrade path removes the pair when it installs
+v0.3.0-rc.2 or older (`owr-upgrade`, `compat`), and an older image flashed another way (the
+bootloader's recovery) needs a settings reset.
 
 The server speaks TLS 1.3 and 1.2 and offers AES-256-GCM only (`TLS_AES_256_GCM_SHA384`,
 `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`); a client that offers neither is refused. Its key exchange

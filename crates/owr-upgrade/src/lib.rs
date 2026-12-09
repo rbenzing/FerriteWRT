@@ -14,6 +14,7 @@
 
 pub mod apply;
 pub mod bundle;
+pub mod compat;
 pub mod image;
 pub mod plan;
 pub mod release;

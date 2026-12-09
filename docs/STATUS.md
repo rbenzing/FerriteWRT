@@ -16,7 +16,8 @@ touching a router.
   dependency advisories reported since rc.2 (RUSTSEC-2026-0620, -0649, -0650, -0659) are
   cleared by `ed25519-dalek` 3.0 and a lockfile update; the HTTPS server offers AES-256-GCM
   only, pins the hybrid post-quantum key exchange with handshake tests and generates P-384
-  certificates (existing certificates are kept).
+  certificates (existing certificates are kept; the upgrade path removes them when it installs
+  v0.3.0-rc.2 or older, which cannot read a P-384 key).
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -70,6 +71,8 @@ a failing test fails the script).
 - The HTTPS policy (AES-256-GCM only, hybrid `X25519MLKEM768` key exchange) has not been
   checked against phone browsers (Android Chrome, Samsung Internet, iOS Safari); it was
   measured with desktop Chrome, Edge and Firefox and with Schannel and OpenSSL clients only.
+- The downgrade guard (removing the HTTPS certificate when installing v0.3.0-rc.2 or older)
+  is host-tested only: it has not run in init's shutdown on a router.
 
 ## Do not boot the v0.2.0 initramfs image
 

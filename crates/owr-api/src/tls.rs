@@ -41,9 +41,9 @@ use x509_cert::spki::{SubjectPublicKeyInfoOwned, SubjectPublicKeyInfoRef};
 use x509_cert::time::{Time, Validity};
 
 /// File name of the PEM private key inside the TLS directory.
-pub const KEY_FILE: &str = "server.key";
+pub const KEY_FILE: &str = owr_common::paths::TLS_KEY_FILE;
 /// File name of the PEM certificate inside the TLS directory.
-pub const CERT_FILE: &str = "server.crt";
+pub const CERT_FILE: &str = owr_common::paths::TLS_CERT_FILE;
 
 /// DNS names always placed in the certificate.
 const SAN_DNS: [&str; 2] = ["ferritewrt.lan", "ferritewrt"];

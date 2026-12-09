@@ -1262,6 +1262,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "owr-board",
+ "owr-common",
  "sha2",
  "subtle",
  "tempfile",
