@@ -2,6 +2,9 @@
 //! `build/openwrt/<id>.diffconfig`, and lists exactly the modules that diffconfig selects.
 //! These are the mistakes a new board most often makes; catching them here costs seconds,
 //! catching them in the image build costs an hour. See docs/PORTING.md.
+//!
+//! It also checks that the two `ferrite-forge` skill files, the procedure coding agents follow
+//! to add a board, agree with each other.
 #![allow(clippy::unwrap_used, clippy::panic)] // test helpers: fail loudly
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +64,48 @@ fn diffconfig(root: &Path, name: &str) -> String {
             path.display()
         )
     })
+}
+
+/// The forge skill as coding agents find it: the procedure, in the folder Codex and Gemini
+/// CLI read, and the Claude Code skill that points at it.
+const SHARED_SKILL: &str = ".agents/skills/ferrite-forge/SKILL.md";
+const CLAUDE_SKILL: &str = ".claude/skills/ferrite-forge/SKILL.md";
+
+/// A `SKILL.md`: its frontmatter fields and the text after the closing `---`.
+struct SkillFile {
+    fields: BTreeMap<String, String>,
+    body: String,
+}
+
+/// Reads `rel` under `root`. The frontmatter is the lines between the first line, `---`, and
+/// the next `---`; each must be `key: value` on one line, the form every agent's parser reads
+/// the same way.
+fn skill_file(root: &Path, rel: &str) -> SkillFile {
+    let text = fs::read_to_string(root.join(rel))
+        .unwrap_or_else(|e| panic!("{rel} is missing ({e}); see docs/PORTING.md"));
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some("---"),
+        "{rel}: the first line must be ---"
+    );
+    let mut fields = BTreeMap::new();
+    loop {
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("{rel}: the frontmatter has no closing ---"));
+        if line == "---" {
+            break;
+        }
+        let (key, value) = line
+            .split_once(": ")
+            .unwrap_or_else(|| panic!("{rel}: frontmatter line is not `key: value`: {line:?}"));
+        fields.insert(key.to_owned(), value.to_owned());
+    }
+    SkillFile {
+        fields,
+        body: lines.collect::<Vec<_>>().join("\n"),
+    }
 }
 
 #[test]
@@ -194,4 +239,59 @@ fn boards_satisfy_what_build_image_sh_parses() {
             );
         }
     }
+}
+
+#[test]
+fn the_forge_skill_is_one_procedure_and_a_claude_code_pointer() {
+    let Some(root) = repo() else { return };
+    let shared = skill_file(&root, SHARED_SKILL);
+    let claude = skill_file(&root, CLAUDE_SKILL);
+
+    // The two fields the Codex and Gemini CLI docs describe (agentskills.io/specification).
+    assert_eq!(
+        shared.fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["description", "name"],
+        "{SHARED_SKILL}: only name and description"
+    );
+    let name = shared.fields.get("name").unwrap();
+    let description = shared.fields.get("description").unwrap();
+    assert_eq!(
+        name, "ferrite-forge",
+        "{SHARED_SKILL}: name must equal the folder name"
+    );
+    assert!(
+        (1..=1024).contains(&description.chars().count()),
+        "{SHARED_SKILL}: the description must be 1 to 1024 characters"
+    );
+    assert!(
+        !description.contains(": ") && !description.contains(" #"),
+        "{SHARED_SKILL}: `: ` or ` #` in the description breaks a plain YAML value"
+    );
+    assert!(
+        !shared.body.contains("$ARGUMENTS"),
+        "{SHARED_SKILL}: only Claude Code fills in $ARGUMENTS; it belongs in {CLAUDE_SKILL}"
+    );
+    assert!(
+        shared.body.contains("## 1. Pin down the router") && shared.body.contains("## 6. Report"),
+        "{SHARED_SKILL} must hold the whole procedure"
+    );
+
+    assert_eq!(
+        claude.fields.get("name"),
+        Some(name),
+        "{CLAUDE_SKILL} and {SHARED_SKILL} must have the same name"
+    );
+    assert_eq!(
+        claude.fields.get("description"),
+        Some(description),
+        "{CLAUDE_SKILL} and {SHARED_SKILL} must have the same description"
+    );
+    assert!(
+        claude.body.contains(SHARED_SKILL),
+        "{CLAUDE_SKILL} must tell Claude Code to read {SHARED_SKILL}"
+    );
+    assert!(
+        !claude.body.lines().any(|l| l.starts_with("## ")),
+        "{CLAUDE_SKILL} is a pointer: the steps live in {SHARED_SKILL} only"
+    );
 }

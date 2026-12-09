@@ -16,7 +16,9 @@ The procedure, and where every field comes from in the OpenWrt tree, is in
 `src/lib.rs`. `tests/repo_boards.rs` fails if a `boards/*.toml` file is not registered, if its
 `build/openwrt/<id>.diffconfig` does not select the OpenWrt device, if its module lists and
 that diffconfig disagree, if the diffconfig repeats `common.diffconfig`, or if a board file
-is not in the form `build/build-image.sh` parses.
+is not in the form `build/build-image.sh` parses. It also fails if the two `ferrite-forge`
+skill files (`.agents/skills/` and `.claude/skills/`) differ in name or description, or if
+the Claude Code one stops pointing at the shared one.
 
 Sizes and offsets (`partitions.size`, `cells.offset`, `cells.size`) are integers or strings
 such as `"0x80000"` (exactly `[0-9]+` or `0x[0-9a-fA-F]+`: no sign, no whitespace). Unknown keys are
