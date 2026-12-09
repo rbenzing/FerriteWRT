@@ -31,10 +31,11 @@ kernel or the kept C daemons, and side channels on the SoC.
   forward; only DHCP client replies, essential ICMPv6 and rate-limited echo are
   accepted. `ct state invalid` is dropped. Port forwards are explicit per-rule.
 - **Management plane is LAN-only, HTTPS-only**: the API binds to the LAN bridge
-  address, serves TLS 1.2/1.3 with AES-256-GCM only and a hybrid post-quantum key
-  exchange (`X25519MLKEM768`, with a classical fallback for clients without it), using a
-  locally generated P-384 certificate whose SHA-256 fingerprint is shown in the UI for
-  pinning. No plaintext HTTP in production.
+  address, serves TLS 1.2/1.3 with AES-256-GCM only, with the hybrid post-quantum key
+  exchange `X25519MLKEM768` for clients that rank it first (current desktop browsers do)
+  and a classical fallback, using a locally generated P-384 certificate (P-256 on a router
+  set up with an earlier build) whose SHA-256 fingerprint is shown in the UI for pinning.
+  No plaintext HTTP in production.
 - **Authentication**: argon2id password hashes (OWASP parameters), no default
   password (first boot forces setup with a 12+ character minimum), constant-time
   verification path for unknown users, per-user and per-IP rate limits, sessions in
@@ -71,10 +72,11 @@ kernel or the kept C daemons, and side channels on the SoC.
 
 ## Post-quantum status
 
-- **Key exchange (HTTPS)**: the management API prefers the hybrid `X25519MLKEM768` (ML-KEM-768
-  with X25519), so a session recorded today cannot be decrypted later with a quantum computer
-  when the browser supports it; current Chrome, Edge and Firefox do. Clients without it fall
-  back to X25519, P-384 or P-256.
+- **Key exchange (HTTPS)**: the management API accepts the hybrid `X25519MLKEM768` (ML-KEM-768
+  with X25519), and a browser that ranks it first gets it; current Chrome, Edge and Firefox
+  do, so their sessions recorded today cannot be decrypted later with a quantum computer. The
+  choice is the client's: the server does not force the hybrid, and clients without it use
+  X25519, P-384 or P-256.
 - **Authentication is classical**: the HTTPS certificate is ECDSA (P-384; P-256 on a router
   set up with an earlier build) and releases are signed with Ed25519. Recorded traffic does
   not put either at risk; a large quantum computer could forge both. A second, post-quantum

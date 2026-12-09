@@ -40,7 +40,8 @@ Done on `main` since v0.3.0-rc.2:
   job and the image build, checked by `scripts/check-binaries.sh` (ELF, no needed libraries,
   hardening) and started under qemu-user. Not run on the router yet.
 - HTTPS policy of the management API: AES-256-GCM only, the hybrid `X25519MLKEM768` key
-  exchange pinned by handshake tests, and P-384 certificates for new installs.
+  exchange for clients that rank it first, pinned by handshake tests, and P-384 certificates
+  for new installs.
 
 Open:
 - WAN IPv6 (done, untested on hardware): the DHCPv6 prefix-delegation client (`owr-net`,
@@ -71,6 +72,8 @@ Open:
   Ed25519 signature stay published for routers on older firmware. The new signature needs its
   own file (the rc.2 verifier refuses a `SHA256SUMS.sig` over 4 KiB), a second release key and
   a workflow secret.
+- Make the server choose the hybrid key exchange whenever the client supports it, whatever
+  the client's order (rustls follows the client's order today).
 - Optional SSH via `russh`, key-only.
 - Patch OpenWrt `base-files` so procd/ubus/uci are not installed at all. Audited, not done:
   `base-files` hard-depends on `netifd`, `jsonfilter`, `procd`, `ucode`, `fstools` and `fwtool`;

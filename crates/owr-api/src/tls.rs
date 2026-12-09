@@ -93,9 +93,9 @@ pub fn install_crypto_provider() {
 /// A generated certificate lists `ferritewrt.lan`, `ferritewrt` and every entry of
 /// `extra_sans` (IP addresses become IP SANs, anything else a DNS name), at most
 /// [`MAX_EXTRA_SANS`] of them. An existing certificate is reused unchanged, whatever its
-/// curve (a PKCS#8 key of any curve rustls supports; earlier builds generated P-256), so a
-/// changed LAN address only shows up in the certificate after it is regenerated (factory
-/// reset).
+/// curve (earlier builds generated P-256): any PKCS#8 key the graviola provider loads (ECDSA
+/// P-256 or P-384 in practice; the TLS 1.2 suite needs an ECDSA key). So a changed LAN
+/// address only shows up in the certificate after it is regenerated (factory reset).
 pub fn ensure_cert(
     dir: &Path,
     extra_sans: &[String],
@@ -166,7 +166,8 @@ fn load(cert_path: &Path, key_path: &Path) -> Result<(CertDer, PrivateKeyDer<'st
     enforce_key_mode(key_path)?;
     // Any PKCS#8 key, whatever its curve (earlier builds generated P-256): rustls checks
     // that it is a usable signing key when `server_config` builds the configuration.
-    let key_der = PrivatePkcs8KeyDer::from_pem_slice(read(key_path)?.as_bytes()).map_err(crypto)?;
+    let key_der = PrivatePkcs8KeyDer::from_pem_slice(read(key_path)?.as_bytes())
+        .map_err(|e| TlsError::Crypto(format!("{}: {e}", key_path.display())))?;
     Ok((cert_der, PrivateKeyDer::Pkcs8(key_der)))
 }
 
@@ -307,9 +308,11 @@ fn certificate_builder(
 ///
 /// * Cipher suites: AES-256-GCM only, one suite per protocol version. With graviola's full
 ///   list the client's order decides, and browsers put AES-128 first.
-/// * Key exchange, in the server's order of preference: the hybrid post-quantum
-///   `X25519MLKEM768` first, then X25519, P-384 and P-256 for clients without it. Listed here
-///   rather than inherited, so a provider update cannot reorder the groups or drop the hybrid
+/// * Key exchange: the server accepts the hybrid post-quantum `X25519MLKEM768` and the
+///   classical X25519, P-384 and P-256. rustls picks the first group of the *client's* list
+///   that is in this set, so a client gets the hybrid when it ranks it first (current
+///   Chrome, Edge and Firefox do); the order of the list below has no effect. The set is
+///   listed here rather than inherited, so a provider update cannot add or drop a group
 ///   unnoticed (`tests/network.rs` pins what is negotiated).
 fn server_crypto_provider() -> CryptoProvider {
     CryptoProvider {
@@ -323,7 +326,7 @@ fn server_crypto_provider() -> CryptoProvider {
 }
 
 /// Build the rustls server configuration: TLS 1.2 and 1.3 with the policy of
-/// [`server_crypto_provider`], HTTP/1.1 ALPN, no client authentication.
+/// `server_crypto_provider`, HTTP/1.1 ALPN, no client authentication.
 pub fn server_config(cert: CertDer, key: PrivateKeyDer<'static>) -> Result<ServerConfig, TlsError> {
     let provider = Arc::new(server_crypto_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
@@ -649,5 +652,32 @@ mod tests {
             ensure_cert(dir.path(), &[]),
             Err(TlsError::Crypto(_))
         ));
+    }
+
+    #[test]
+    fn a_key_file_without_a_private_key_block_is_an_error_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_cert(dir.path(), &[]).unwrap();
+        let key_path = dir.path().join(KEY_FILE);
+        // A plausible mix-up: the certificate stored as the key.
+        let cert_pem = fs::read(dir.path().join(CERT_FILE)).unwrap();
+        persist(&key_path, &cert_pem, 0o600).unwrap();
+        let err = ensure_cert(dir.path(), &[]).unwrap_err();
+        let path = key_path.display().to_string();
+        assert!(
+            matches!(err, TlsError::Crypto(ref msg) if msg.contains(&path)),
+            "{err:?} must be a Crypto error naming {path}"
+        );
+    }
+
+    #[test]
+    fn a_private_key_block_that_is_not_a_key_is_refused_by_server_config() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_cert(dir.path(), &[]).unwrap();
+        // Valid PEM, but the DER inside ("not a key") is no PKCS#8 key.
+        let not_a_key = "-----BEGIN PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n";
+        persist(&dir.path().join(KEY_FILE), not_a_key.as_bytes(), 0o600).unwrap();
+        let (cert, key) = ensure_cert(dir.path(), &[]).unwrap();
+        assert!(matches!(server_config(cert, key), Err(TlsError::Rustls(_))));
     }
 }

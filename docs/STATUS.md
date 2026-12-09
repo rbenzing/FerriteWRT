@@ -15,9 +15,10 @@ touching a router.
   kernel build tree, so a manifest no longer says `"kernel": "unknown"` (rc.2's does); the
   dependency advisories reported since rc.2 (RUSTSEC-2026-0620, -0649, -0650, -0659) are
   cleared by `ed25519-dalek` 3.0 and a lockfile update; the HTTPS server offers AES-256-GCM
-  only, pins the hybrid post-quantum key exchange with handshake tests and generates P-384
-  certificates (existing certificates are kept; the upgrade path removes them when it installs
-  v0.3.0-rc.2 or older, which cannot read a P-384 key).
+  only, pins with handshake tests what is negotiated (the hybrid post-quantum key exchange for
+  clients that rank it first) and generates P-384 certificates (existing certificates are
+  kept; the upgrade path removes them when it installs v0.3.0-rc.2 or older, which cannot
+  read a P-384 key).
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -40,7 +41,7 @@ touching a router.
 | PID 1 (`owr-init`) | Host tests on the pure state machines; supervisor smoke-tested in `--test-mode` on Linux (WSL) |
 | Daemon sandbox (`owr-init --sandbox`) | Launcher run as root under WSL: capability bounding set, `no_new_privs`, seccomp filter mode and a denied `mount` checked from inside the confined process; Landlock refuses writes outside the profile |
 | Upgrades (`owr-upgrade`, `owr upgrade`, UI) | Signature, hash, board, version and image-reader checks unit-tested, including tampered and malformed bundles; the write plan executed against files with read-back; API upload, check and install tested against the mock and the real backend |
-| HTTPS API (`owr-api`) | Tests incl. real TLS 1.2/1.3 handshakes that pin the cipher and key exchange policy (AES-256-GCM, hybrid `X25519MLKEM768` with classical fallback) and show that a P-256 certificate from an earlier build still serves, CSRF/RBAC/rate-limit/audit behaviour |
+| HTTPS API (`owr-api`) | Tests incl. real TLS 1.2/1.3 handshakes that pin the cipher and key exchange policy (AES-256-GCM, hybrid `X25519MLKEM768` with classical fallback) and show that a P-256 certificate built the way earlier builds did still serves; CSRF/RBAC/rate-limit/audit behaviour |
 | Web UI | Driven in Chromium via Playwright against the mock backend: setup wizard, dashboard, network, wireless pages |
 | Mapping + apply orchestration (`owr-apply`) | Snapshot tests for nft/hostapd/dnsmasq output; apply step order host-tested |
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
