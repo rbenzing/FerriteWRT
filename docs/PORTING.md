@@ -9,9 +9,9 @@ knows about the device.
 This guide is for anyone who wants to add a router, with or without Rust experience. A
 coding agent can walk the same steps for you with the `ferrite-forge` skill in this
 repository: `/ferrite-forge <router>` in [Claude Code](https://claude.com/claude-code),
-`$ferrite-forge <router>` in Codex, or ask Gemini CLI to add the router. This page is what
-the skill follows. The skill has been run with Claude Code; it has not been run with Codex
-or Gemini CLI yet.
+`$ferrite-forge <router>` or `/skills` in Codex, or ask Gemini CLI to add the router and
+allow the skill. This page is what the skill follows. The skill has been run with Claude
+Code; it has not been run with Codex or Gemini CLI yet.
 
 - [What can be supported](#what-can-be-supported) and [lifting a limit](#lifting-a-limit)
 - [What you need](#what-you-need)

@@ -25,10 +25,10 @@ All notable changes to FerriteWRT are recorded here. The format follows
   image another way (the bootloader's recovery) does not pass through this: reset the settings
   then. Not run on a router yet.
 - The `ferrite-forge` skill for Codex and Gemini CLI. The procedure moved to
-  `.agents/skills/ferrite-forge/SKILL.md`, the folder both tools read; the Claude Code skill
-  now reads that file, so `/ferrite-forge <router>` works as before and every agent follows
-  one procedure. A repository test keeps the two files' name and description identical.
-  Run with Claude Code; not run with Codex or Gemini CLI yet.
+  `.agents/skills/ferrite-forge/SKILL.md`; `.agents/skills/` is the folder both tools read.
+  The Claude Code skill now reads that file, so `/ferrite-forge <router>` works as before
+  and all three follow one procedure. A repository test keeps the two files' name and
+  description identical. Run with Claude Code; not run with Codex or Gemini CLI yet.
 
 ### Changed
 - `humantime` is replaced by `owr_common::time` (RUSTSEC-2026-0542 marked it unmaintained):

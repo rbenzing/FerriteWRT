@@ -9,8 +9,8 @@ Current state and the next hardware step are in [STATUS.md](STATUS.md).
   provenance attestations); published v0.2.0 and v0.2.1 (v0.2.1 makes the initramfs test
   image safe, see STATUS.md).
 - Done: porting path for other OpenWrt routers (`docs/PORTING.md`,
-  `scripts/openwrt-device-facts.sh`, the `ferrite-forge` skill for coding agents, per-board
-  CI config check).
+  `scripts/openwrt-device-facts.sh`, the `ferrite-forge` skill for Claude Code, Codex and
+  Gemini CLI (run with Claude Code only), per-board CI config check).
 - Kept C daemons: hostapd, nft, dnsmasq, odhcp6c, ppp, busybox (rescue),
   e2fsprogs/f2fs-tools, uboot-envtools, fitblk.
 - **Open exit criteria:** initramfs image boots on a Flint 2 via U-Boot TFTP, LAN bridge +
