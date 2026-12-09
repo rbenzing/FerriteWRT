@@ -43,7 +43,7 @@ integrity and performance**, then ease of use.
 - **🦀 Memory-safe control plane** — every daemon in Rust with `#![forbid(unsafe_code)]`; `cargo deny` enforces a pure-Rust dependency graph (rustls, no OpenSSL, no C crypto)
 - **🧭 One configuration file** — typed, versioned TOML; unknown keys are rejected, writes are atomic
 - **♻️ Idempotent apply** — observe, plan, apply, verify; re-running an apply never flaps a working link
-- **🌐 Management over HTTPS only** — argon2id passwords, CSRF, admin and viewer roles, audit log, strict CSP
+- **🌐 Management over HTTPS only** — argon2id passwords, post-quantum hybrid key exchange, CSRF, admin and viewer roles, audit log, strict CSP
 - **📦 Signed releases and upgrades** — every firmware release ships `SHA256SUMS`, an ed25519 signature and GitHub build-provenance attestations; a running router installs a release only after checking that signature, the board and the version
 - **🧱 Confined network daemons** — the C daemons that parse network traffic (dnsmasq, hostapd, and pppd on a PPPoE line) start under Landlock, seccomp and a reduced capability set, with no access to settings, keys or flash
 - **🌐 IPv6** — Rust router advertisements give every LAN and VLAN bridge a ULA prefix and the router as IPv6 DNS server; with `wan.ipv6 = "dhcpv6"` a Rust DHCPv6 client takes a delegated prefix from the ISP (also over PPPoE), splits it into a /64 per bridge and makes the router the IPv6 gateway (built and tested, not yet run against an ISP)

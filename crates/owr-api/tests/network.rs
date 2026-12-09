@@ -242,6 +242,18 @@ async fn clients_without_post_quantum_support_still_connect() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_client_order_decides_the_key_exchange_group() {
+    // rustls takes the first group of the client's list that the server accepts; the docs
+    // say so. If an update makes the server's order count, this fails and the docs change.
+    let provider = CryptoProvider {
+        kx_groups: vec![&kx::X25519, kx::X25519MLKEM768],
+        ..rustls_graviola::default_provider()
+    };
+    let got = negotiate(provider, TLS13).await.unwrap();
+    assert_eq!(got.2, "X25519");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_tls12_client_still_connects_and_gets_aes256() {
     let got = negotiate(rustls_graviola::default_provider(), TLS12)
         .await
@@ -262,7 +274,8 @@ async fn clients_that_offer_no_aes256_suite_are_refused() {
         ..rustls_graviola::default_provider()
     };
     for versions in [TLS13, TLS12] {
-        assert!(negotiate(provider.clone(), versions).await.is_err());
+        let err = negotiate(provider.clone(), versions).await.unwrap_err();
+        assert!(err.contains("HandshakeFailure"), "{err}");
     }
 }
 

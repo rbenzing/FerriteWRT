@@ -7,6 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use owr_common::paths::{TLS_CERT_FILE, TLS_DIR, TLS_KEY_FILE};
 use sha2::{Digest as _, Sha256};
 
 use crate::plan::WriteStep;
@@ -188,6 +189,23 @@ pub fn prune_upper(upper: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// Remove the management API's HTTPS key and certificate from the overlay's upper layer,
+/// for an install [`crate::compat::drops_tls_pair`] says cannot read them. Returns what was
+/// removed; files that are not there are not an error.
+pub fn remove_tls_pair(upper: &Path) -> io::Result<Vec<PathBuf>> {
+    let dir = upper.join(TLS_DIR.trim_start_matches('/'));
+    let mut removed = Vec::new();
+    for name in [TLS_KEY_FILE, TLS_CERT_FILE] {
+        let path = dir.join(name);
+        match remove(&path) {
+            Ok(()) => removed.push(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
@@ -320,5 +338,79 @@ mod tests {
         let removed = prune_upper(dir.path()).unwrap();
         assert_eq!(removed.len(), 2);
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    /// Write `files` (paths relative to `upper`) with placeholder content.
+    fn lay_out(upper: &Path, files: &[&str]) {
+        for path in files {
+            let p = upper.join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        }
+    }
+
+    #[test]
+    fn remove_tls_pair_removes_exactly_the_key_and_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let upper = dir.path();
+        lay_out(
+            upper,
+            &[
+                "etc/ferritewrt/config.toml",
+                "etc/ferritewrt/audit.log",
+                "etc/ferritewrt/tls/server.key",
+                "etc/ferritewrt/tls/server.crt",
+                "etc/ferritewrt/tls/other.pem",
+            ],
+        );
+        let removed = remove_tls_pair(upper).unwrap();
+        assert_eq!(
+            removed,
+            [
+                upper.join("etc/ferritewrt/tls/server.key"),
+                upper.join("etc/ferritewrt/tls/server.crt"),
+            ]
+        );
+        for gone in &removed {
+            assert!(!gone.exists(), "{} must be removed", gone.display());
+        }
+        for kept in [
+            "etc/ferritewrt/config.toml",
+            "etc/ferritewrt/audit.log",
+            "etc/ferritewrt/tls/other.pem",
+        ] {
+            assert!(upper.join(kept).exists(), "{kept} must stay");
+        }
+    }
+
+    #[test]
+    fn remove_tls_pair_without_the_files_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            remove_tls_pair(&dir.path().join("absent")).unwrap(),
+            Vec::<PathBuf>::new(),
+            "no upper layer"
+        );
+        lay_out(dir.path(), &["etc/ferritewrt/config.toml"]);
+        assert_eq!(
+            remove_tls_pair(dir.path()).unwrap(),
+            Vec::<PathBuf>::new(),
+            "no tls directory"
+        );
+        assert!(dir.path().join("etc/ferritewrt/config.toml").exists());
+    }
+
+    #[test]
+    fn remove_tls_pair_removes_a_lone_key_or_certificate() {
+        for name in ["server.key", "server.crt"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = format!("etc/ferritewrt/tls/{name}");
+            lay_out(dir.path(), &[&path]);
+            assert_eq!(
+                remove_tls_pair(dir.path()).unwrap(),
+                [dir.path().join(&path)]
+            );
+            assert!(!dir.path().join(&path).exists(), "{name} must be removed");
+        }
     }
 }

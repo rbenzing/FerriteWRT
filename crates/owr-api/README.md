@@ -81,15 +81,22 @@ logged. Backend error text (`Unavailable`/`Internal`) is logged, never sent to c
 
 ## TLS
 
-`tls::ensure_cert(dir, extra_sans)` creates `server.key` (0600) and `server.crt` (0644) on first use: P-256,
-CN `ferritewrt`, SAN `ferritewrt.lan`, `ferritewrt` plus `extra_sans` (IPs become IP SANs; `--dev` passes
-`127.0.0.1`, production passes the LAN address), 10 years. An existing certificate is reused as is. Loading
-a key that group/others can read chmods it to 0600 and warns. `tls::fingerprint_sha256` gives the pin.
+`tls::ensure_cert(dir, extra_sans)` creates `server.key` (0600) and `server.crt` (0644) on first
+use: P-384 (ECDSA with SHA-384), CN `ferritewrt`, SAN `ferritewrt.lan`, `ferritewrt` plus
+`extra_sans` (IPs become IP SANs; `--dev` passes `127.0.0.1`, production passes the LAN address),
+10 years. An existing certificate is reused as is, P-256 or P-384 (earlier builds generated
+P-256). Loading a key that group/others can read chmods it to 0600 and warns.
+`tls::fingerprint_sha256` gives the pin. Builds up to v0.3.0-rc.2 cannot read a P-384 key: the
+upgrade path removes the pair when it installs v0.3.0-rc.2 or older (`owr-upgrade`, `compat`), and
+an older image flashed another way (the bootloader's recovery) needs a settings reset.
 
 The server speaks TLS 1.3 and 1.2 and offers AES-256-GCM only (`TLS_AES_256_GCM_SHA384`,
-`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`); a client that offers neither is refused. Its key exchange
-preference is stated in `tls.rs`, not inherited: hybrid `X25519MLKEM768`, then X25519, P-384, P-256.
-`tests/network.rs` pins what is negotiated, for post-quantum, classical-only and TLS 1.2 clients.
+`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`); a client that offers neither is refused. The key
+exchange groups it accepts are listed in `tls.rs`, not inherited: the hybrid `X25519MLKEM768`,
+X25519, P-384 and P-256. Among them the client's order decides (rustls applies no server
+preference), so a client gets the hybrid when it ranks it first, as current Chrome, Edge and
+Firefox do. `tests/network.rs` pins what is negotiated, for post-quantum, classical-only, TLS 1.2
+and hybrid-second clients.
 
 ## Plugging in a backend
 

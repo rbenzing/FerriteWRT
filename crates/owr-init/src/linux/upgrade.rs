@@ -4,7 +4,9 @@
 //! bundle into init's private staging directory, verifies it against the release key the
 //! image ships and plans the writes, so a bad bundle is refused with nothing stopped.
 //! [`run`] runs in [`super::shutdown::finish`] after every other process is gone: it prunes
-//! the overlay (settings stay), locks init in memory, writes the partitions and returns so
+//! the overlay (settings stay), writes the factory-reset marker if asked, removes the HTTPS
+//! key and certificate from the settings when the target is v0.3.0-rc.2 or older
+//! ([`apply::remove_tls_pair`]), locks init in memory, writes the partitions and returns so
 //! the shutdown can reboot.
 
 use std::fs;
@@ -12,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use owr_board::Board;
 use owr_common::paths::{RELEASE_KEY_FILE, RUN_DIR};
-use owr_upgrade::{Version, WriteStep, apply, bundle, plan, release};
+use owr_upgrade::{Version, WriteStep, apply, bundle, compat, plan, release};
 use rustix::mm::{MlockAllFlags, mlockall};
 
 use super::console_log;
@@ -30,6 +32,9 @@ pub(super) struct UpgradeJob {
     /// The board's storage device; partition labels resolve on it only.
     disk: String,
     wipe_settings: bool,
+    /// The target cannot read the HTTPS key this build may have generated
+    /// ([`compat::drops_tls_pair`]): remove the pair from the kept settings.
+    drop_tls_pair: bool,
 }
 
 fn staging_dir() -> PathBuf {
@@ -96,6 +101,7 @@ pub(super) fn prepare(
             steps,
             disk,
             wipe_settings: req.wipe_settings,
+            drop_tls_pair: compat::drops_tls_pair(&verified.version),
         })
     })();
     if result.is_err() {
@@ -106,11 +112,13 @@ pub(super) fn prepare(
 }
 
 /// Write the upgrade. Called with every other process gone and the watchdog kept alive.
-/// Nothing is written unless pruning, the settings choice and the memory lock all succeed;
-/// returns whether the image was written completely.
+/// Nothing is written unless pruning, the settings choice, removing an HTTPS certificate the
+/// target cannot read and the memory lock all succeed; returns whether the image was written
+/// completely.
 pub(super) fn run(job: &UpgradeJob) -> bool {
     console_log(format_args!("upgrade to {}: preparing", job.version));
-    match apply::prune_upper(&Path::new(DATA_MOUNT).join("upper")) {
+    let upper = Path::new(DATA_MOUNT).join("upper");
+    match apply::prune_upper(&upper) {
         Ok(removed) => console_log(format_args!(
             "upgrade: removed {} entries of the old image from the overlay",
             removed.len()
@@ -132,6 +140,21 @@ pub(super) fn run(job: &UpgradeJob) -> bool {
         console_log(format_args!(
             "upgrade: settings will be reset on first boot"
         ));
+    }
+    if job.drop_tls_pair {
+        match apply::remove_tls_pair(&upper) {
+            Ok(removed) if removed.is_empty() => {}
+            Ok(_) => console_log(format_args!(
+                "upgrade: removed the HTTPS certificate; {} generates its own",
+                job.version
+            )),
+            Err(e) => {
+                console_log(format_args!(
+                    "upgrade aborted, nothing written: removing the HTTPS certificate: {e}"
+                ));
+                return false;
+            }
+        }
     }
     rustix::fs::sync();
     // init runs from the root filesystem about to be overwritten: keep every page of it in

@@ -39,6 +39,9 @@ Done on `main` since v0.3.0-rc.2:
 - Position-independent Rust binaries: static-PIE through `build/pie/rust-lld` in the CI cross
   job and the image build, checked by `scripts/check-binaries.sh` (ELF, no needed libraries,
   hardening) and started under qemu-user. Not run on the router yet.
+- HTTPS policy of the management API: AES-256-GCM only, the hybrid `X25519MLKEM768` key
+  exchange for clients that rank it first, pinned by handshake tests, and P-384 certificates
+  for new installs.
 
 Open:
 - WAN IPv6 (done, untested on hardware): the DHCPv6 prefix-delegation client (`owr-net`,
@@ -61,6 +64,16 @@ Open:
   so the keep-list is short. But the trim is a long list of applets to switch off in the
   diffconfig and a wrong entry is a boot failure that no build can catch; do it with a router
   at hand (with `setsid`, which the rescue console wrapper uses, kept).
+- Post-quantum release signatures: sign `SHA512SUMS` with ML-DSA-87 next to Ed25519 and make
+  the upgrade path require both, so a flaw in either scheme alone forges nothing. Evaluated,
+  not built: `ml-dsa` 0.1.2 (pure Rust) agrees with all 45 NIST ACVP ML-DSA-87 verification
+  vectors, adds about 17 KiB to an aarch64 binary and verifies in under 96 KiB of stack; the
+  v0.3.0-rc.2 verifier accepts a release that carries the extra files, so `SHA256SUMS` and its
+  Ed25519 signature stay published for routers on older firmware. The new signature needs its
+  own file (the rc.2 verifier refuses a `SHA256SUMS.sig` over 4 KiB), a second release key and
+  a workflow secret.
+- Make the server choose the hybrid key exchange whenever the client supports it, whatever
+  the client's order (rustls follows the client's order today).
 - Optional SSH via `russh`, key-only.
 - Patch OpenWrt `base-files` so procd/ubus/uci are not installed at all. Audited, not done:
   `base-files` hard-depends on `netifd`, `jsonfilter`, `procd`, `ucode`, `fstools` and `fwtool`;

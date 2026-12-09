@@ -46,6 +46,17 @@ Settings survive: `apply::prune_upper` reduces the overlay's upper layer to
 `/etc/ferritewrt` (minus `board.toml`, which is image content), so nothing of the old image
 (changed binaries, whiteouts, a stale descriptor or key) shadows the new one.
 
+One exception, for downgrades: releases up to v0.3.0-rc.2 load only a P-256 HTTPS key and
+their management API does not start with any other, while later releases generate P-384.
+`compat::drops_tls_pair` is true for a target of `compat::LAST_P256_ONLY_RELEASE` or older;
+for such a target `apply::remove_tls_pair` removes `server.key` and `server.crt` of
+`/etc/ferritewrt/tls` from the upper layer (whatever their curve; a missing file is not an
+error), and the older build generates its own pair on first start. `owr-init` runs it after
+the prune and before the first write; any other error aborts the upgrade with nothing
+written. If the write then fails or is aborted after the pair was removed, the router stays
+on its current build, which generates a new pair at its next start, so the browser shows its
+new-certificate warning once.
+
 ## Who calls it
 
 * `owr-init` handles the `upgrade <dir>` control request: it stages the bundle into

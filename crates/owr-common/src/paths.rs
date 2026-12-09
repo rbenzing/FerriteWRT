@@ -20,5 +20,9 @@ pub const PPPOE_CONF: &str = "pppoe-wan.conf";
 pub const PPP_RESOLV: &str = "resolv.conf.ppp";
 /// Persistent TLS material for the management API.
 pub const TLS_DIR: &str = "/etc/ferritewrt/tls";
+/// File name of the management API's PEM private key, inside [`TLS_DIR`].
+pub const TLS_KEY_FILE: &str = "server.key";
+/// File name of the management API's PEM certificate, inside [`TLS_DIR`].
+pub const TLS_CERT_FILE: &str = "server.crt";
 /// Append-only audit log of mutating management actions.
 pub const AUDIT_LOG: &str = "/etc/ferritewrt/audit.log";

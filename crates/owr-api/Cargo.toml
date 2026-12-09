@@ -20,7 +20,6 @@ path = "src/main.rs"
 owr-board.workspace = true
 owr-config.workspace = true
 owr-common.workspace = true
-owr-apply.workspace = true
 owr-init.workspace = true
 owr-upgrade.workspace = true
 owr-net.workspace = true
@@ -40,7 +39,7 @@ tokio-rustls = { workspace = true, features = ["tls12", "logging"] }
 rustls.workspace = true
 rustls-graviola.workspace = true
 rustls-pki-types.workspace = true
-p256.workspace = true
+p384.workspace = true
 x509-cert = { workspace = true, features = ["hazmat"] }
 argon2.workspace = true
 rand.workspace = true
@@ -53,11 +52,16 @@ mime_guess.workspace = true
 clap.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+owr-apply.workspace = true
 owr-fw.workspace = true
 rtnetlink.workspace = true
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
+owr-apply.workspace = true
+# Test only: it builds the certificate earlier releases generated, so it must stay at the
+# 0.14 those releases locked.
+p256.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
