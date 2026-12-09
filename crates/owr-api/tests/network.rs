@@ -10,9 +10,10 @@ use owr_api::password::hash_password;
 use owr_api::tls::{CERT_FILE, KEY_FILE, ensure_cert, fingerprint_sha256};
 use owr_api::{ServerConfig, SystemBackend, TlsConfig, serve_on};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::WebPkiSupportedAlgorithms;
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme, SupportedProtocolVersion};
+use rustls_graviola::{kx, suites};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
@@ -70,7 +71,15 @@ fn client_config(
     pin: CertificateDer<'static>,
     versions: &[&'static SupportedProtocolVersion],
 ) -> ClientConfig {
-    let provider = Arc::new(rustls_graviola::default_provider());
+    client_config_with(rustls_graviola::default_provider(), pin, versions)
+}
+
+fn client_config_with(
+    provider: CryptoProvider,
+    pin: CertificateDer<'static>,
+    versions: &[&'static SupportedProtocolVersion],
+) -> ClientConfig {
+    let provider = Arc::new(provider);
     let verifier = Arc::new(Pinned {
         cert: pin,
         algs: provider.signature_verification_algorithms,
@@ -148,19 +157,119 @@ async fn plain_http_serves_api_and_records_peer_ip() {
     assert!(audit.contains("\"outcome\":\"denied\""), "{audit}");
 }
 
-async fn tls_roundtrip(versions: &[&'static SupportedProtocolVersion], expect_version: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let tls_dir = dir.path().join("tls");
+/// Start the server with a freshly generated certificate stored under `dir`; returns its
+/// address and the certificate a client pins.
+async fn start_tls(dir: &std::path::Path) -> (std::net::SocketAddr, CertificateDer<'static>) {
+    let tls_dir = dir.join("tls");
     let (cert, _key) = ensure_cert(&tls_dir, &[]).unwrap();
-    println!("fingerprint {}", fingerprint_sha256(&cert));
     let addr = start(
         Some(TlsConfig {
             cert_path: tls_dir.join(CERT_FILE),
             key_path: tls_dir.join(KEY_FILE),
         }),
-        dir.path(),
+        dir,
     )
     .await;
+    (addr, cert)
+}
+
+/// Protocol version, cipher suite and key exchange group of one connection.
+type Negotiated = (String, String, String);
+
+/// Connect a client built from `provider` and `versions` to a fresh TLS server and return
+/// what was negotiated (as rustls prints it with `{:?}`), or the handshake error.
+async fn negotiate(
+    provider: CryptoProvider,
+    versions: &[&'static SupportedProtocolVersion],
+) -> Result<Negotiated, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, cert) = start_tls(dir.path()).await;
+    let connector = TlsConnector::from(Arc::new(client_config_with(provider, cert, versions)));
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let name = ServerName::try_from("ferritewrt.lan").unwrap();
+    let tls = connector
+        .connect(name, tcp)
+        .await
+        .map_err(|e| e.to_string())?;
+    let conn = tls.get_ref().1;
+    Ok((
+        format!("{:?}", conn.protocol_version().unwrap()),
+        format!("{:?}", conn.negotiated_cipher_suite().unwrap().suite()),
+        format!("{:?}", conn.negotiated_key_exchange_group().unwrap().name()),
+    ))
+}
+
+const TLS13: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+const TLS12: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_quantum_client_gets_the_hybrid_key_exchange_and_aes256() {
+    let got = negotiate(rustls_graviola::default_provider(), TLS13)
+        .await
+        .unwrap();
+    assert_eq!(
+        got,
+        (
+            "TLSv1_3".to_owned(),
+            "TLS13_AES_256_GCM_SHA384".to_owned(),
+            "X25519MLKEM768".to_owned()
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clients_without_post_quantum_support_still_connect() {
+    let groups: [(&'static dyn SupportedKxGroup, &str); 3] = [
+        (&kx::X25519, "X25519"),
+        (&kx::P256, "secp256r1"),
+        (&kx::P384, "secp384r1"),
+    ];
+    for (group, name) in groups {
+        let provider = CryptoProvider {
+            kx_groups: vec![group],
+            ..rustls_graviola::default_provider()
+        };
+        let got = negotiate(provider, TLS13).await.unwrap();
+        assert_eq!(
+            got,
+            (
+                "TLSv1_3".to_owned(),
+                "TLS13_AES_256_GCM_SHA384".to_owned(),
+                name.to_owned()
+            )
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tls12_client_still_connects_and_gets_aes256() {
+    let got = negotiate(rustls_graviola::default_provider(), TLS12)
+        .await
+        .unwrap();
+    assert_eq!(got.0, "TLSv1_2");
+    assert_eq!(got.1, "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clients_that_offer_no_aes256_suite_are_refused() {
+    let provider = CryptoProvider {
+        cipher_suites: vec![
+            suites::TLS13_AES_128_GCM_SHA256,
+            suites::TLS13_CHACHA20_POLY1305_SHA256,
+            suites::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+            suites::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        ],
+        ..rustls_graviola::default_provider()
+    };
+    for versions in [TLS13, TLS12] {
+        assert!(negotiate(provider.clone(), versions).await.is_err());
+    }
+}
+
+async fn tls_roundtrip(versions: &[&'static SupportedProtocolVersion], expect_version: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, cert) = start_tls(dir.path()).await;
+    println!("fingerprint {}", fingerprint_sha256(&cert));
 
     let connector = TlsConnector::from(Arc::new(client_config(cert, versions)));
     let tcp = TcpStream::connect(addr).await.unwrap();

@@ -17,6 +17,8 @@ use p256::ecdsa::{DerSignature, SigningKey};
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
 use rand::RngExt;
 use rustls::ServerConfig;
+use rustls::crypto::CryptoProvider;
+use rustls_graviola::{kx, suites};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
@@ -289,10 +291,29 @@ fn build_certificate(key: &SigningKey, extra_sans: &[String]) -> Result<Certific
     builder.build::<_, DerSignature>(key).map_err(crypto)
 }
 
-/// Build the rustls server configuration: TLS 1.2 and 1.3, graviola's default cipher
-/// suites, HTTP/1.1 ALPN, no client authentication.
+/// The crypto provider of the HTTPS server: graviola, narrowed to this policy.
+///
+/// * Cipher suites: AES-256-GCM only, one suite per protocol version. With graviola's full
+///   list the client's order decides, and browsers put AES-128 first.
+/// * Key exchange, in the server's order of preference: the hybrid post-quantum
+///   `X25519MLKEM768` first, then X25519, P-384 and P-256 for clients without it. Listed here
+///   rather than inherited, so a provider update cannot reorder the groups or drop the hybrid
+///   unnoticed (`tests/network.rs` pins what is negotiated).
+fn server_crypto_provider() -> CryptoProvider {
+    CryptoProvider {
+        cipher_suites: vec![
+            suites::TLS13_AES_256_GCM_SHA384,
+            suites::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        ],
+        kx_groups: vec![kx::X25519MLKEM768, &kx::X25519, &kx::P384, &kx::P256],
+        ..rustls_graviola::default_provider()
+    }
+}
+
+/// Build the rustls server configuration: TLS 1.2 and 1.3 with the policy of
+/// [`server_crypto_provider`], HTTP/1.1 ALPN, no client authentication.
 pub fn server_config(cert: CertDer, key: PrivateKeyDer<'static>) -> Result<ServerConfig, TlsError> {
-    let provider = Arc::new(rustls_graviola::default_provider());
+    let provider = Arc::new(server_crypto_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
         .with_no_client_auth()
