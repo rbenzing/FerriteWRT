@@ -83,9 +83,12 @@ script gathers everything OpenWrt knows about the device, and the repository tes
 when something is inconsistent.
 
 - **Step by step:** [docs/PORTING.md](docs/PORTING.md), with a table of where every value comes from.
-- **With Claude Code:** run `/ferrite-forge <your router>` in this repository. It checks
-  whether the router can be supported, writes the files, marks anything it had to infer,
-  and runs the checks.
+- **With a coding agent:** the `ferrite-forge` skill in this repository walks the same steps.
+  It checks whether the router can be supported, writes the files, marks anything it had to
+  infer, and runs the checks. Start it with `/ferrite-forge <your router>` in Claude Code,
+  with `$ferrite-forge <your router>` or `/skills` in Codex, or by asking Gemini CLI to add
+  your router and allowing the skill. Run with Claude Code; not run with Codex or Gemini CLI
+  yet.
 
 New boards are welcome as pull requests even before they are tested on hardware; say how
 far you got.

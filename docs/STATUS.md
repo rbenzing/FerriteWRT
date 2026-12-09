@@ -18,7 +18,8 @@ touching a router.
   only, pins with handshake tests what is negotiated (the hybrid post-quantum key exchange for
   clients that rank it first) and generates P-384 certificates (existing certificates are
   kept; the upgrade path removes them when it installs v0.3.0-rc.2 or older, which cannot
-  read a P-384 key).
+  read a P-384 key); the `ferrite-forge` skill is also offered to Codex and Gemini CLI from
+  `.agents/skills/` (one procedure, which the Claude Code skill reads).
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -74,6 +75,8 @@ a failing test fails the script).
   measured with desktop Chrome, Edge and Firefox and with Schannel and OpenSSL clients only.
 - The downgrade guard (removing the HTTPS certificate when installing v0.3.0-rc.2 or older)
   is host-tested only: it has not run in init's shutdown on a router.
+- The `ferrite-forge` skill has not been run with Codex or Gemini CLI. It sits in the folder
+  their documentation names and has been run with Claude Code only.
 
 ## Do not boot the v0.2.0 initramfs image
 
