@@ -23,6 +23,23 @@ All notable changes to FerriteWRT are recorded here. The format follows
   reads (`90s`, `1h30m`, `2weeks`, `1.5h`, a bare `0`), checked against vectors taken from the
   old crate and by round-trip property tests. Slightly stricter, on purpose: `23:59:60` is no
   timestamp. The `deny.toml` exception is gone.
+- Dependencies: `ed25519-dalek` 2 to 3.0 (with `curve25519-dalek` 5.1), `serde_json` 1.0.157 and
+  newer lockfile entries for `serde` and `pin-project-lite`. This clears four advisories that
+  `cargo deny` began to report after rc.2 (RUSTSEC-2026-0620 in `curve25519-dalek`, an x86-only
+  AVX-512 bug that never applied to the router's aarch64 build; RUSTSEC-2026-0649, -0650 and
+  -0659 in `serde_json`) and four yanked versions. No source change was needed. The upgrade
+  verifier built with the new crate was run against the published v0.3.0-rc.2 files: the release
+  is accepted and an image with one changed byte is refused.
+- HTTPS policy of the management API (`owr-api`): the server offers AES-256-GCM only
+  (`TLS_AES_256_GCM_SHA384` on TLS 1.3, `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` on TLS 1.2;
+  before, the client's order decided and browsers took AES-128) and states its key exchange
+  preference itself instead of inheriting the provider's: the hybrid post-quantum
+  `X25519MLKEM768` first, then X25519, P-384 and P-256 for clients without it. Current browsers
+  already negotiated the hybrid; handshake tests on real sockets now pin it, so a provider
+  update cannot drop it unnoticed. TLS 1.2 stays for clients and scripts without TLS 1.3.
+  Measured with the same TLS stack before the change: Chrome 158, Edge 158 and Firefox 161
+  (hybrid, AES-256), Windows curl (Schannel) and OpenSSL 3.2 (classical key exchange, AES-256,
+  also when forced to TLS 1.2) all connect. Not tested: phone browsers, the router's CPU.
 
 ### Fixed
 - The release manifest and `build-info.txt` said `"kernel": "unknown"` (v0.3.0-rc.1 and -rc.2):
