@@ -1,4 +1,4 @@
-# Project status (2026-11-23)
+# Project status (2026-12-09)
 
 Where FerriteWRT stands and what the next hardware session must do. Read this before
 touching a router.
@@ -12,7 +12,11 @@ touching a router.
 - **On `main` since rc.2** (see `CHANGELOG.md` `[Unreleased]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
-  kernel build tree, so a manifest no longer says `"kernel": "unknown"` (rc.2's does).
+  kernel build tree, so a manifest no longer says `"kernel": "unknown"` (rc.2's does); the
+  dependency advisories reported since rc.2 (RUSTSEC-2026-0620, -0649, -0650, -0659) are
+  cleared by `ed25519-dalek` 3.0 and a lockfile update; the HTTPS server offers AES-256-GCM
+  only, pins the hybrid post-quantum key exchange with handshake tests and generates P-384
+  certificates (existing certificates are kept).
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -35,7 +39,7 @@ touching a router.
 | PID 1 (`owr-init`) | Host tests on the pure state machines; supervisor smoke-tested in `--test-mode` on Linux (WSL) |
 | Daemon sandbox (`owr-init --sandbox`) | Launcher run as root under WSL: capability bounding set, `no_new_privs`, seccomp filter mode and a denied `mount` checked from inside the confined process; Landlock refuses writes outside the profile |
 | Upgrades (`owr-upgrade`, `owr upgrade`, UI) | Signature, hash, board, version and image-reader checks unit-tested, including tampered and malformed bundles; the write plan executed against files with read-back; API upload, check and install tested against the mock and the real backend |
-| HTTPS API (`owr-api`) | Tests incl. real TLS 1.2/1.3 handshakes, CSRF/RBAC/rate-limit/audit behaviour |
+| HTTPS API (`owr-api`) | Tests incl. real TLS 1.2/1.3 handshakes that pin the cipher and key exchange policy (AES-256-GCM, hybrid `X25519MLKEM768` with classical fallback) and show that a P-256 certificate from an earlier build still serves, CSRF/RBAC/rate-limit/audit behaviour |
 | Web UI | Driven in Chromium via Playwright against the mock backend: setup wizard, dashboard, network, wireless pages |
 | Mapping + apply orchestration (`owr-apply`) | Snapshot tests for nft/hostapd/dnsmasq output; apply step order host-tested |
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
@@ -63,6 +67,9 @@ a failing test fails the script).
   phase 2).
 - PPPoE WAN has not run against an ISP: pppd with the options `owr-apply` renders, its
   sandbox profile, the ISP's DNS servers reaching dnsmasq. IPv6 over PPPoE is not set up.
+- The HTTPS policy (AES-256-GCM only, hybrid `X25519MLKEM768` key exchange) has not been
+  checked against phone browsers (Android Chrome, Samsung Internet, iOS Safari); it was
+  measured with desktop Chrome, Edge and Firefox and with Schannel and OpenSSL clients only.
 
 ## Do not boot the v0.2.0 initramfs image
 
@@ -92,7 +99,8 @@ Procedure details (U-Boot variables, addresses) are in [BUILD.md](BUILD.md).
 5. Then, from the rescue shell: `owr status`, `owr check`,
    `nft -c -f /run/ferritewrt/firewall.nft`, `hostapd -t` style checks of
    `/run/ferritewrt/*.conf`, a LAN client getting a DHCP lease, NAT to the WAN, both
-   radios beaconing, the UI at https://192.168.8.1.
+   radios beaconing, the UI at https://192.168.8.1. Open the UI from a phone as well and note
+   the browser and whether it loads.
    From v0.3.0 the WAN lease comes from `owr-netd`: `owr status` lists it running,
    `/run/ferritewrt/lease-eth1.json` holds the lease, and `/run/ferritewrt/netd.json`
    shows what it runs. With `network.lan.ipv6 = ula`, a LAN client should get an `fd..`

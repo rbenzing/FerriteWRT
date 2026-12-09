@@ -69,6 +69,22 @@ kernel or the kept C daemons, and side channels on the SoC.
   strings as commands; daemons are exec'd directly with cleared environments.
 - **No package manager**: the image is immutable; updates are whole signed images.
 
+## Post-quantum status
+
+- **Key exchange (HTTPS)**: the management API prefers the hybrid `X25519MLKEM768` (ML-KEM-768
+  with X25519), so a session recorded today cannot be decrypted later with a quantum computer
+  when the browser supports it; current Chrome, Edge and Firefox do. Clients without it fall
+  back to X25519, P-384 or P-256.
+- **Authentication is classical**: the HTTPS certificate is ECDSA (P-384; P-256 on a router
+  set up with an earlier build) and releases are signed with Ed25519. Recorded traffic does
+  not put either at risk; a large quantum computer could forge both. A second, post-quantum
+  release signature (ML-DSA-87, required together with Ed25519) is planned, see
+  `docs/ROADMAP.md`.
+- **No CNSA 2.0 claim**: FerriteWRT follows that suite where clients allow it (AES-256,
+  SHA-384 in TLS), but browsers offer ML-KEM-768 rather than ML-KEM-1024, not every browser
+  accepts an ML-DSA certificate, Wi-Fi has no post-quantum mode, and the cryptographic code is
+  not a validated module.
+
 ## Reporting
 
 Open an issue marked `security` or contact the maintainers privately. Please include
