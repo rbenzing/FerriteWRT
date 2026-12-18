@@ -34,8 +34,10 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: check version, changelog, lock file
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -54,17 +56,18 @@ jobs:
     needs: compliance
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: clippy, rustfmt
           targets: aarch64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy --workspace --all-targets --locked --target aarch64-unknown-linux-musl -- -D warnings
       - run: cargo test --workspace --locked
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check
 
@@ -74,13 +77,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Restore and save are separate so the cache is saved even when the build fails:
       # the toolchain and kernel take about an hour and a failure after them (a config
       # check, a package) should not cost that hour again. Each run saves under its own
       # key; restore takes the newest. The OpenWrt build is incremental on that tree.
       - name: restore OpenWrt tree, downloads and cargo state
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cache/ferritewrt/openwrt
@@ -117,7 +120,7 @@ jobs:
         if: always()
         # A tree over the cache size limit fails to save; that must not fail the release.
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cache/ferritewrt/openwrt
@@ -125,7 +128,7 @@ jobs:
           key: openwrt-${{ github.run_id }}
       - name: list artifacts
         run: ls -la build/out/images && cat build/out/images/manifest.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: firmware-${{ env.BOARD }}-${{ needs.compliance.outputs.version }}
           path: build/out/images/
@@ -147,12 +150,15 @@ jobs:
       id-token: write        # build provenance attestation
       attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      # No build cache in this job: the tool that signs is built from the checked-out source
+      # only, not from files an earlier run left in a cache.
       - name: build host owr (release tooling)
         run: cargo build --release --locked -p owr-cli
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: firmware-${{ env.BOARD }}-${{ needs.compliance.outputs.version }}
           path: dist
@@ -160,7 +166,9 @@ jobs:
         run: |
           ./target/release/owr release manifest dist \
             --version "${{ needs.compliance.outputs.version }}" --board "$BOARD" \
-            --ferritewrt-rev "${GITHUB_SHA}" $(grep -E '^openwrt:' dist/build-info.txt | awk '{print "--openwrt-rev", $2}')
+            --ferritewrt-rev "${GITHUB_SHA}" \
+            $(grep -E '^openwrt:' dist/build-info.txt | awk '{print "--openwrt-rev", $2}') \
+            $(grep -E '^kernel:' dist/build-info.txt | awk '{print "--kernel", $2}')
           ./target/release/owr release sums dist
           ./target/release/owr release show dist
       - name: sign SHA256SUMS
@@ -181,7 +189,7 @@ jobs:
           rm -f dist/SHA256SUMS.sig
       - name: attest build provenance
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
             dist/*.bin
@@ -190,7 +198,7 @@ jobs:
             dist/SHA256SUMS
       - name: publish GitHub release
         if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           name: ferritewrt ${{ github.ref_name }}
           prerelease: ${{ needs.compliance.outputs.prerelease == 'true' }}
@@ -215,7 +223,7 @@ jobs:
             dist/SHA256SUMS.sig
             dist/build-info.txt
           fail_on_unmatched_files: true
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name != 'push'
         with:
           name: dry-run-${{ env.BOARD }}-${{ needs.compliance.outputs.version }}

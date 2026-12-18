@@ -19,7 +19,9 @@ touching a router.
   every client that offers it, then P-384) and generates P-384 certificates (existing
   certificates are kept; the upgrade path removes them when it installs v0.3.0-rc.2 or older,
   which cannot read a P-384 key); the `ferrite-forge` skill is also offered to Codex and
-  Gemini CLI from `.agents/skills/` (one procedure, which the Claude Code skill reads).
+  Gemini CLI from `.agents/skills/` (one procedure, which the Claude Code skill reads); the
+  release workflow pins its actions to commits, builds the signing tool without a restored
+  cache and keeps the kernel version in the published manifest (not run yet).
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
