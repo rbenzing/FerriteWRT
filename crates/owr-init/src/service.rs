@@ -99,6 +99,7 @@ const fn default_restart() -> RestartPolicy {
 /// Declarative description of one supervised process.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // independent keys of a service definition
 pub struct ServiceSpec {
     pub name: String,
     /// argv; `exec[0]` must be an absolute path.
@@ -135,6 +136,11 @@ pub struct ServiceSpec {
     /// launcher, which execs `exec`).
     #[serde(default)]
     pub sandbox: Option<String>,
+    /// The boot neither waits for this service nor fails without it: it counts as running
+    /// without it, and the watchdog never resets the board because of it (see
+    /// [`crate::watchdog`]). Its failure is still logged and shown.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 impl ServiceSpec {
@@ -155,6 +161,7 @@ impl ServiceSpec {
             timeout_ms: None,
             ignore_failure: false,
             sandbox: None,
+            optional: false,
         }
     }
 

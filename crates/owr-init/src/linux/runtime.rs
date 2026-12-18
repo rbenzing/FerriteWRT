@@ -415,7 +415,7 @@ impl Runtime {
                 normal_boot: self.cfg.mode == BootMode::Normal,
                 bootcount_armed: self.cfg.bootcount_path.is_some(),
                 reached_running: self.tracker.reached(),
-                service_failed: failed,
+                service_failed: self.manager.required_failed(),
                 boot_overdue: self.tracker.overdue(),
             }));
         }

@@ -3,9 +3,10 @@
 //! `/dev/watchdog` is petted every [`PET_INTERVAL`] by a dedicated thread. The thread stops
 //! petting, so the hardware resets the board, when:
 //! * the main loop has not reported a heartbeat for [`STALL_LIMIT`] (init is wedged), or
-//! * the main loop asked for an inhibit, see [`should_inhibit`]: a service is `failed` (crash-loop
-//!   limit reached) or the boot is overdue, **while the boot has not yet reached "running" and
-//!   a boot counter exists**.
+//! * the main loop asked for an inhibit, see [`should_inhibit`]: a service the boot cannot do
+//!   without is `failed` (crash-loop limit reached) or the boot is overdue, **while the boot has
+//!   not yet reached "running" and a boot counter exists**. A service marked `optional` (every
+//!   daemon but the management API) never counts: a reset would not bring it back.
 //!
 //! The reset is the deliberate recovery path, and it is only taken when it converges: each such
 //! boot leaves the counter incremented, so after 3 the next boot is failsafe (see
@@ -43,6 +44,7 @@ pub struct InhibitInputs {
     /// A persistent boot counter exists, so repeated resets lead to failsafe.
     pub bootcount_armed: bool,
     pub reached_running: bool,
+    /// A service that is not `optional` is failed (`Manager::required_failed`).
     pub service_failed: bool,
     pub boot_overdue: bool,
 }

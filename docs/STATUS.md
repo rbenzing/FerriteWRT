@@ -24,7 +24,8 @@ touching a router.
   cache and keeps the kernel version in the published manifest (not run yet); `owr-init`
   takes the data partition over on the first boot from flash (formats it unless it holds the
   expected filesystem, empties it when it holds no FerriteWRT settings) where it used to refuse
-  or to reuse what other firmware left.
+  or to reuse what other firmware left; a daemon that cannot be started (hostapd, dnsmasq,
+  pppd, `owr-netd`, dropbear) no longer makes the watchdog reset the board.
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -71,6 +72,12 @@ a failing test fails the script).
   (the probe, and the removal in a temporary directory). That the kernel mounts an f2fs from
   its second superblock copy is taken from the kernel source, not tried. A foreign partition
   whose files cannot be removed still means failsafe at every boot (`owr-init` README).
+- Boot health (which services the boot waits for, when the watchdog stops being petted) is
+  verified by a simulation of whole boots on the real service set and state machines
+  (`crates/owr-init/tests/boot_health.rs`), not on a router. Known gaps it shows: `owr-api`
+  has no health check, so a boot counts as running as soon as it was started, even when it
+  crashes afterwards; and `owr-apply boot` may run for 120 s, the same time after which the
+  boot is overdue.
 - hostapd.conf has not been checked with a real hostapd (it has no dry-run mode). The nft
   rulesets load in CI, but with Ubuntu's older nft 1.0.x rather than the router's 1.1.7,
   and without `flags offload` (hardware flowtable offload needs the MT7986).

@@ -48,7 +48,8 @@ Entered (first match) when: the reset button is pressed within 2 s of the `gpio-
 opened (LED fast-blinks as prompt; a key already held at power-on is not detectable without an
 ioctl); cmdline has `owr.failsafe=1`; `/etc/ferritewrt/failsafe` exists (one-shot, consumed); 3
 consecutive boots did not reach "running" within 120 s (`/etc/ferritewrt/bootcount`, reset to 0 once
-running); or the data partition failed. Failsafe skips the persistent overlay (tmpfs upper layer;
+running); or the data partition failed. A boot is running when every service that is not
+`optional` is up: `kmodloader` and `owr-apply boot` have finished and `owr-api` was started. Failsafe skips the persistent overlay (tmpfs upper layer;
 config untouched) and runs only `kmodloader` plus a console `/bin/sh` (also used if
 `/sbin/owr-apply` is missing). Console programs run under `setsid -c` (busybox `setsid` must be in
 the image) so Ctrl-C does not reach init; without it they share init's session.
@@ -58,8 +59,11 @@ an error in the journal during failsafe (the overlay there is a tmpfs) and witho
 ## Watchdog
 Dedicated thread writes `\0` every 10 s. It stops (hardware reset) if the main loop is silent for
 90 s, or, **only while the boot has not yet reached running and a boot counter exists**
-(`watchdog::should_inhibit`), a service is `failed` (10 failures within 5 min) or the boot is
-overdue (120 s). That is the only case where the reset provably ends in failsafe after 3 boots.
+(`watchdog::should_inhibit`), a service that is not `optional` is `failed` (10 failures within
+5 min) or the boot is overdue (120 s). That is the only case where the reset provably ends in
+failsafe after 3 boots. Every daemon but `owr-api` is `optional` (dnsmasq, `owr-netd`, pppd,
+hostapd, dropbear): the router can be managed without it and a reset would not bring it back, so
+one that crashes or cannot be started never resets the board and never delays "running".
 Once running (counter back at 0) a failed service is only logged at error level and drives the
 failsafe LED pattern; without a boot counter (initramfs, no data partition) health never resets the
 board. None of this applies in failsafe. Clean shutdown writes `V` (magic close) first.
@@ -112,7 +116,9 @@ refused `mount` and a refused write outside the profile.
 
 ## Adding a service
 Add a `ServiceSpec` in `src/services.rs::build_services` (absolute `exec`, `restart`,
-`depends_on`, optional `condition_path_exists`, `health`) and a test next to the others. A
+`depends_on`, optional `condition_path_exists`, `health`) and a test next to the others. Set
+`optional` unless the router cannot be managed without the service (`services::daemon` sets it):
+the boot waits for every other service, and the watchdog resets the board when one fails. A
 service that parses untrusted input gets a profile in `src/sandbox.rs`.
 
 ## Test mode (Linux dev box, no root needed)
