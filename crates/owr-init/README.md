@@ -12,9 +12,21 @@ on EIO): use `linux::console_log`; clippy denies `print_stderr`/`print_stdout`.
 2. `/dev/console` becomes stdio; journal + tracing start; `/dev/watchdog` is opened and petted.
 3. Load `/etc/ferritewrt/board.toml`; mount the data partition (`PARTLABEL=rootfs_data`, resolved via
    `/sys/class/block/*/uevent`, restricted to the board's storage device, ambiguous labels are an
-   error) at `/overlay`. `mkfs.f2fs` runs only if the first 64 KiB are all `0x00` or all `0xFF`
-   (blank); any other content that is not the expected filesystem (btrfs, xfs, LUKS, squashfs are
-   named in the message) is refused: data preserved, failsafe boot.
+   error) at `/overlay`. The partition is the firmware's own. `mkfs.f2fs` runs unless it holds the
+   expected filesystem: when its first 64 KiB are all `0x00` or all `0xFF` (blank), and when it
+   holds anything else (another filesystem, or content that is not recognised, such as an old
+   filesystem whose first sectors a wipe zeroed, or a damaged one); the log names what was found.
+   f2fs is recognised by either of its two superblock copies, so one that lost its first block and
+   that the kernel still mounts is kept. A read error is never a reason to format (failsafe boot).
+   Once mounted, a partition without this firmware's settings directory (`upper/etc/ferritewrt`,
+   which every normal boot creates; a symlink anywhere on that path does not count) is new or
+   holds the overlay of other firmware: everything on it is removed (except the `lost+found` of an
+   ext4 filesystem), so that foreign files never become part of the root. Limits: when the check
+   or the removal fails (an I/O error, a filesystem mounted read-only after errors, a file that
+   cannot be deleted), the partition is not used and every boot is a failsafe boot until it is
+   formatted by hand; a filesystem so damaged that the settings directory is no longer found,
+   without any read error, counts as not ours and is erased; and changing a board's `overlay_fs`
+   formats the partition at the next boot, settings included.
 4. Failsafe decision (below); overlay `lowerdir=/ upperdir=/overlay/upper` on `/mnt`, move the
    pseudo filesystems in, `pivot_root` (old root at `/rom`). The image must ship `/mnt /overlay /rom`.
 5. Hostname from `config.toml` `[system] hostname` (default `ferritewrt`), then the event loop:

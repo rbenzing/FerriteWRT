@@ -7,7 +7,8 @@
 //! Boot proceeds in three plan phases so that the failsafe decision can read the persistent
 //! partition before choosing how to build the root:
 //! 1. [`base_plan`]: pseudo filesystems.
-//! 2. [`storage_plan`]: format-if-blank and mount the data partition at [`DATA_MOUNT`].
+//! 2. [`storage_plan`]: format the data partition unless it holds the expected filesystem,
+//!    and mount it at [`DATA_MOUNT`].
 //! 3. [`root_plan`]: overlay (persistent in [`BootMode::Normal`], tmpfs in
 //!    [`BootMode::Failsafe`]) mounted on [`NEW_ROOT`], pseudo filesystems moved in, `pivot_root`.
 
@@ -72,7 +73,8 @@ pub enum MountStep {
         /// A failure aborts boot of this phase; otherwise it is logged and skipped.
         required: bool,
     },
-    /// Probe the superblock of `dev` (may be `PARTLABEL=`); `mkfs` it only if it is blank.
+    /// Probe the start of `dev` (may be `PARTLABEL=`); `mkfs` it unless it holds `fstype`
+    /// (see [`probe_decision`]).
     MkfsIfNeeded {
         dev: String,
         fstype: String,
@@ -207,7 +209,8 @@ fn overlay_fstype(storage: &Storage) -> Result<&str, MountPlanError> {
     }
 }
 
-/// Format-if-blank and mount the data partition. Empty if the board has no overlay partition.
+/// Format the data partition unless it holds the expected filesystem, and mount it. Empty if
+/// the board has no overlay partition.
 pub fn storage_plan(storage: &Storage) -> Result<Vec<MountStep>, MountPlanError> {
     let Some(overlay) = &storage.overlay else {
         return Ok(Vec::new());
@@ -322,7 +325,10 @@ impl FsKind {
 }
 
 const F2FS_MAGIC: u32 = 0xF2F5_2010;
-const F2FS_MAGIC_OFFSET: usize = 1024;
+/// The superblock starts 1024 bytes into its block, with the magic first. There are two copies,
+/// in the first two blocks (4096 bytes each), and the kernel mounts from the second when the
+/// first is bad: either one makes the device f2fs.
+const F2FS_MAGIC_OFFSETS: [usize; 2] = [1024, 4096 + 1024];
 const EXT_MAGIC: u16 = 0xEF53;
 const EXT_MAGIC_OFFSET: usize = 0x438;
 
@@ -336,7 +342,10 @@ pub fn detect_fs(head: &[u8]) -> Option<FsKind> {
         let b = head.get(at..at.checked_add(2)?)?;
         Some(u16::from_le_bytes(b.try_into().ok()?))
     };
-    if le32(F2FS_MAGIC_OFFSET) == Some(F2FS_MAGIC) {
+    if F2FS_MAGIC_OFFSETS
+        .iter()
+        .any(|at| le32(*at) == Some(F2FS_MAGIC))
+    {
         Some(FsKind::F2fs)
     } else if le16(EXT_MAGIC_OFFSET) == Some(EXT_MAGIC) {
         Some(FsKind::Ext4)
@@ -355,8 +364,8 @@ pub fn is_blank(head: &[u8]) -> bool {
     lead.iter().all(|b| *b == 0x00) || lead.iter().all(|b| *b == 0xFF)
 }
 
-/// Name a few common filesystems/containers we refuse to overwrite. Informational only: it
-/// makes the refusal message actionable, it never allows a format.
+/// Name a few common filesystems/containers. Informational only: the log says what was on the
+/// data partition before it was replaced.
 pub fn probe_foreign(head: &[u8]) -> Option<&'static str> {
     let at = |offset: usize, magic: &[u8]| {
         offset
@@ -384,7 +393,8 @@ pub enum Found {
     Fs(FsKind),
     /// A recognised foreign format (see [`probe_foreign`]).
     Foreign(&'static str),
-    /// Not blank, not recognised: possibly valuable data or a damaged filesystem.
+    /// Not blank, not recognised: a damaged filesystem, or what a wipe leaves that zeroes only
+    /// the first sectors of an old one.
     Unrecognized,
 }
 
@@ -407,21 +417,27 @@ pub enum ProbeDecision {
     Present,
     /// Blank device (first 64 KiB all `0x00` or all `0xFF`): first boot, format it.
     Format,
-    /// Anything else; never overwrite data we did not create.
-    Mismatch(Found),
+    /// Anything else was left by other firmware or is damaged: format it; the log names what
+    /// was found. The partition is the firmware's own (the board names it), and without this a
+    /// router flashed over other firmware would boot failsafe for ever.
+    Replace(Found),
+    /// Fewer than [`PROBE_BYTES`] were read: no decision, the caller must not format.
+    ShortRead,
 }
 
-/// Decide from the first [`PROBE_BYTES`] of the device. `mkfs` is authorised only for a blank
-/// device: merely lacking an f2fs/ext4 magic is not enough (it may be a damaged filesystem or
-/// another format).
+/// Decide from the first [`PROBE_BYTES`] of the device. Only the expected filesystem is kept;
+/// whether it is ours is decided after mounting (see [`crate::boot::claim_data_partition`]).
 pub fn probe_decision(expected: &str, head: &[u8]) -> ProbeDecision {
+    if head.len() < PROBE_BYTES {
+        return ProbeDecision::ShortRead;
+    }
     match detect_fs(head) {
         Some(found) if found.name() == expected => ProbeDecision::Present,
-        Some(other) => ProbeDecision::Mismatch(Found::Fs(other)),
+        Some(other) => ProbeDecision::Replace(Found::Fs(other)),
         None => match probe_foreign(head) {
-            Some(name) => ProbeDecision::Mismatch(Found::Foreign(name)),
+            Some(name) => ProbeDecision::Replace(Found::Foreign(name)),
             None if is_blank(head) => ProbeDecision::Format,
-            None => ProbeDecision::Mismatch(Found::Unrecognized),
+            None => ProbeDecision::Replace(Found::Unrecognized),
         },
     }
 }
@@ -883,7 +899,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_decisions_never_overwrite_foreign_filesystems() {
+    fn the_expected_filesystem_is_kept_and_another_one_is_replaced() {
         let f2fs = sb(PROBE_BYTES, &[(1024, &[0x10, 0x20, 0xF5, 0xF2])]);
         let ext4 = sb(PROBE_BYTES, &[(0x438, &[0x53, 0xEF])]);
         assert_eq!(probe_decision("f2fs", &f2fs), ProbeDecision::Present);
@@ -894,26 +910,27 @@ mod tests {
         );
         assert_eq!(
             probe_decision("f2fs", &ext4),
-            ProbeDecision::Mismatch(Found::Fs(FsKind::Ext4))
+            ProbeDecision::Replace(Found::Fs(FsKind::Ext4))
         );
         assert_eq!(
             probe_decision("ext4", &f2fs),
-            ProbeDecision::Mismatch(Found::Fs(FsKind::F2fs))
+            ProbeDecision::Replace(Found::Fs(FsKind::F2fs))
         );
     }
 
     #[test]
-    fn only_a_blank_device_is_formatted() {
+    fn a_blank_device_is_formatted_and_unrecognised_content_is_replaced() {
         // All-zero and all-0xFF (erased flash) are blank.
         assert_eq!(
             probe_decision("f2fs", &vec![0xFF; PROBE_BYTES]),
             ProbeDecision::Format
         );
-        // Lacking an f2fs/ext magic is not enough: one stray byte anywhere in the first 64 KiB.
+        // Not blank and no magic: one stray byte anywhere in the first 64 KiB. This is also what
+        // a wipe that zeroes only the first sectors of an old filesystem leaves behind.
         for at in [0, 5000, BLANK_PROBE_BYTES - 1] {
             assert_eq!(
                 probe_decision("f2fs", &sb(PROBE_BYTES, &[(at, &[1])])),
-                ProbeDecision::Mismatch(Found::Unrecognized),
+                ProbeDecision::Replace(Found::Unrecognized),
                 "byte at {at}"
             );
         }
@@ -921,20 +938,54 @@ mod tests {
         mixed[10] = 0;
         assert_eq!(
             probe_decision("f2fs", &mixed),
-            ProbeDecision::Mismatch(Found::Unrecognized)
-        );
-        // Truncated reads are never blank.
-        assert!(!is_blank(&[]));
-        assert!(!is_blank(&vec![0; BLANK_PROBE_BYTES - 1]));
-        assert!(is_blank(&vec![0; BLANK_PROBE_BYTES]));
-        assert_eq!(
-            probe_decision("f2fs", &[]),
-            ProbeDecision::Mismatch(Found::Unrecognized)
+            ProbeDecision::Replace(Found::Unrecognized)
         );
     }
 
     #[test]
-    fn common_foreign_formats_are_named_in_the_refusal() {
+    fn an_f2fs_that_lost_its_first_superblock_is_still_f2fs() {
+        // f2fs keeps a second copy of its superblock one block further, and the kernel mounts
+        // from it when the first is bad: such a filesystem must not be formatted.
+        let backup_only = sb(PROBE_BYTES, &[(4096 + 1024, &[0x10, 0x20, 0xF5, 0xF2])]);
+        assert_eq!(detect_fs(&backup_only), Some(FsKind::F2fs));
+        assert_eq!(probe_decision("f2fs", &backup_only), ProbeDecision::Present);
+        assert_eq!(
+            probe_decision("ext4", &backup_only),
+            ProbeDecision::Replace(Found::Fs(FsKind::F2fs))
+        );
+        // The first block overwritten with something else changes nothing.
+        let mut torn = backup_only;
+        torn[..4096].fill(0xA5);
+        assert_eq!(probe_decision("f2fs", &torn), ProbeDecision::Present);
+        // A read that ends inside the second magic matches nothing and does not panic.
+        assert_eq!(detect_fs(&sb(5122, &[(5120, &[0x10, 0x20])])), None);
+    }
+
+    #[test]
+    fn a_truncated_read_never_authorises_a_format() {
+        assert!(!is_blank(&[]));
+        assert!(!is_blank(&vec![0; BLANK_PROBE_BYTES - 1]));
+        assert!(is_blank(&vec![0; BLANK_PROBE_BYTES]));
+        // Blank, foreign and unrecognised content alike: without the whole probe window there
+        // is no decision, whatever the bytes that did arrive look like.
+        let ext4 = sb(PROBE_BYTES, &[(0x438, &[0x53, 0xEF])]);
+        for short in [
+            &[][..],
+            &vec![0; PROBE_BYTES - 1][..],
+            &vec![1; BLANK_PROBE_BYTES][..],
+            &ext4[..PROBE_BYTES - 1],
+        ] {
+            assert_eq!(
+                probe_decision("f2fs", short),
+                ProbeDecision::ShortRead,
+                "{} bytes",
+                short.len()
+            );
+        }
+    }
+
+    #[test]
+    fn common_foreign_formats_are_named_when_they_are_replaced() {
         let cases: [(usize, &[u8], &str); 4] = [
             (0x10040, b"_BHRfS_M", "btrfs"),
             (0, b"XFSB", "xfs"),
@@ -945,8 +996,7 @@ mod tests {
             let head = sb(PROBE_BYTES, &[(at, magic)]);
             assert_eq!(probe_foreign(&head), Some(name));
             let decision = probe_decision("f2fs", &head);
-            assert_eq!(decision, ProbeDecision::Mismatch(Found::Foreign(name)));
-            assert_ne!(decision, ProbeDecision::Format);
+            assert_eq!(decision, ProbeDecision::Replace(Found::Foreign(name)));
         }
         assert_eq!(probe_foreign(&sb(PROBE_BYTES, &[])), None);
         assert_eq!(probe_foreign(&[]), None);

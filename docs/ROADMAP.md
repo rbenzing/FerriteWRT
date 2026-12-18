@@ -43,6 +43,9 @@ Done on `main` since v0.3.0-rc.2:
 - HTTPS policy of the management API: AES-256-GCM only, the hybrid `X25519MLKEM768` key
   exchange for every client that offers it, whatever the client's order (the server's choice
   since rustls 0.23.49), pinned by handshake tests, and P-384 certificates for new installs.
+- First boot over other firmware: `owr-init` formats the data partition unless it holds the
+  expected filesystem and empties one without FerriteWRT settings, where it used to refuse
+  (failsafe at every boot) or to reuse a foreign overlay. Not run on the router yet.
 
 Open:
 - WAN IPv6 (done, untested on hardware): the DHCPv6 prefix-delegation client (`owr-net`,

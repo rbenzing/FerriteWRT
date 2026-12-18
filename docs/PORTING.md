@@ -244,7 +244,7 @@ facts report; "image" is the device definition.
 | `memory.ram_mib` | DTS `memory` node, else the vendor specification | at least 64 |
 | `storage.kind`, `device` | `emmc`, `/dev/mmcblk0` (the `mmc` alias/index in the DTS) | eMMC/SD only today |
 | `storage.root` | DTS `chosen` `bootargs` `root=`, or `CI_ROOTPART` in platform.sh | `PARTLABEL=<name>` |
-| `storage.overlay`, `overlay_fs` | the GPT data partition (`CI_DATAPART`, usually `rootfs_data`); `f2fs` or `ext4` | `owr-init` formats it if blank |
+| `storage.overlay`, `overlay_fs` | the GPT data partition (`CI_DATAPART`, usually `rootfs_data`); `f2fs` or `ext4` | `owr-init` formats it unless it holds that filesystem, and empties one that other firmware left; never change `overlay_fs` of a released board (the upgrade would format the settings) |
 | `[[storage.partitions]]` | GPT partitions named in the DTS (`partname`/`label`) and platform.sh (`CI_KERNPART`, `CI_ROOTPART`, `CI_DATAPART`) | roles: `bootenv`, `factory`, `kernel`, `bootloader`, `rootfs`, `overlay`, `other:<name>`. List only partitions with evidence, plus the overlay (with `# VERIFY:` if nothing names it); give `size` only when a source states it |
 | `cells` | DTS `nvmem-layout` cells of the factory/art partition: Wi-Fi `eeprom`, `mac-base` | offsets and sizes as `0x...` strings |
 | `console.device`, `baud` | DTS `chosen` `stdout-path` / `aliases` `serial0` (`ttyS0` on MediaTek, `ttyMSM0` on Qualcomm) | |

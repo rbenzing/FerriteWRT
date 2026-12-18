@@ -31,6 +31,20 @@ All notable changes to FerriteWRT are recorded here. The format follows
   description identical. Run with Claude Code; not run with Codex or Gemini CLI yet.
 
 ### Changed
+- First boot over other firmware (`owr-init`). The data partition (`rootfs_data`) is treated as
+  the firmware's own. Before, a partition that held anything but a blank or the expected
+  filesystem was refused, which left a router flashed over other firmware in failsafe at every
+  boot with only the serial console; and a partition that held the expected filesystem was used
+  as it was, so the overlay of the previous firmware became part of the root. Now the partition
+  is formatted unless it holds the expected filesystem (the log names what was found; a read
+  error still never leads to a format), and a mounted partition without FerriteWRT's settings
+  directory is emptied before it is used. A router that already runs FerriteWRT, v0.3.0-rc.2
+  included, keeps its settings. A data partition whose filesystem is damaged beyond recognition
+  is now formatted too (the router comes up with factory settings) where it used to boot
+  failsafe with the data left in place; an f2fs that only lost its first superblock copy is
+  still recognised and kept. A board whose `overlay_fs` changes between two releases loses its
+  settings at the upgrade for the same reason (no board does). The initramfs image still never touches the eMMC. Not
+  run on a router yet.
 - `humantime` is replaced by `owr_common::time` (RUSTSEC-2026-0542 marked it unmaintained):
   durations in the config and RFC 3339 times in `owr release`. Written text is byte for byte what
   `humantime` wrote (`1h 30m`, `1day 1h`, `1month`), and everything it read in practice still

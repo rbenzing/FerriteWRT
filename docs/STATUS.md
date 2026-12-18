@@ -21,7 +21,10 @@ touching a router.
   which cannot read a P-384 key); the `ferrite-forge` skill is also offered to Codex and
   Gemini CLI from `.agents/skills/` (one procedure, which the Claude Code skill reads); the
   release workflow pins its actions to commits, builds the signing tool without a restored
-  cache and keeps the kernel version in the published manifest (not run yet).
+  cache and keeps the kernel version in the published manifest (not run yet); `owr-init`
+  takes the data partition over on the first boot from flash (formats it unless it holds the
+  expected filesystem, empties it when it holds no FerriteWRT settings) where it used to refuse
+  or to reuse what other firmware left.
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -62,6 +65,12 @@ a failing test fails the script).
 - **Nothing has booted on a Flint 2.** The netlink appliers, the nft loader, mounts,
   pivot_root, the watchdog thread, uevent/evdev readers and LED writes are
   compile-checked and reviewed but have never run against a real kernel.
+- Taking over the data partition on the first boot from flash has not run on a router: what
+  the stock firmware and its recovery leave on `rootfs_data` is not known, and `mkfs.f2fs` over
+  old content and the removal of a foreign overlay have only run as unit tests of the decisions
+  (the probe, and the removal in a temporary directory). That the kernel mounts an f2fs from
+  its second superblock copy is taken from the kernel source, not tried. A foreign partition
+  whose files cannot be removed still means failsafe at every boot (`owr-init` README).
 - hostapd.conf has not been checked with a real hostapd (it has no dry-run mode). The nft
   rulesets load in CI, but with Ubuntu's older nft 1.0.x rather than the router's 1.1.7,
   and without `flags offload` (hardware flowtable offload needs the MT7986).
@@ -127,7 +136,9 @@ Procedure details (U-Boot variables, addresses) are in [BUILD.md](BUILD.md).
    them keeps restarting, its journal (`owr` UI logs, or the console) names the refused
    step or file; `touch /etc/ferritewrt/sandbox.off` and restart it to confirm the sandbox
    is the cause, and report the message so the profile can be fixed.
-6. Only after all of step 5 works, flash `factory.bin` (BUILD.md, "Flashing").
+6. Only after all of step 5 works, flash `factory.bin` (BUILD.md, "Flashing"). The first boot
+   from flash erases the data partition; note what the console says it found there
+   (`... holds ...: formatting` or `data partition held data of other firmware`).
 
 Record what failed (console log, `owr status` output) in an issue; each failure is a
 patch release.
