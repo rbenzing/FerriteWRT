@@ -85,6 +85,7 @@ jobs:
           cargo build --release --locked --target aarch64-unknown-linux-musl --workspace
       - name: verify static-PIE, no dynamic deps, hardened, and start each binary under qemu
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y -qq binutils-aarch64-linux-gnu qemu-user
           scripts/check-binaries.sh target/aarch64-unknown-linux-musl/release --run
       - uses: actions/upload-artifact@v7

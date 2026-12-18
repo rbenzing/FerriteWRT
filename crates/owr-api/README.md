@@ -93,10 +93,13 @@ an older image flashed another way (the bootloader's recovery) needs a settings 
 The server speaks TLS 1.3 and 1.2 and offers AES-256-GCM only (`TLS_AES_256_GCM_SHA384`,
 `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`); a client that offers neither is refused. The key
 exchange groups it accepts are listed in `tls.rs`, not inherited: the hybrid `X25519MLKEM768`,
-X25519, P-384 and P-256. Among them the client's order decides (rustls applies no server
-preference), so a client gets the hybrid when it ranks it first, as current Chrome, Edge and
-Firefox do. `tests/network.rs` pins what is negotiated, for post-quantum, classical-only, TLS 1.2
-and hybrid-second clients.
+X25519, P-384 and P-256. Of the groups a client offers, rustls picks by its own ranking (since
+0.23.49; the order of the list in `tls.rs` has no effect): the hybrid, then P-384, then X25519 and
+P-256, between which the client's order decides. So a client that offers the hybrid gets it
+wherever it ranks it, and a classical client that offers P-384 gets P-384. When a TLS 1.3 client
+sent no key share for the group picked, the server asks for one (HelloRetryRequest, one more round
+trip). `tests/network.rs` pins what is negotiated, for post-quantum, classical-only, TLS 1.2 and
+hybrid-second clients.
 
 ## Plugging in a backend
 
