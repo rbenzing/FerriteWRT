@@ -241,16 +241,31 @@ async fn clients_without_post_quantum_support_still_connect() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_client_order_decides_the_key_exchange_group() {
-    // rustls takes the first group of the client's list that the server accepts; the docs
-    // say so. If an update makes the server's order count, this fails and the docs change.
+/// The key exchange group a TLS 1.3 client gets when it offers `groups` in this order.
+async fn group_for(groups: Vec<&'static dyn SupportedKxGroup>) -> String {
     let provider = CryptoProvider {
-        kx_groups: vec![&kx::X25519, kx::X25519MLKEM768],
+        kx_groups: groups,
         ..rustls_graviola::default_provider()
     };
-    let got = negotiate(provider, TLS13).await.unwrap();
-    assert_eq!(got.2, "X25519");
+    negotiate(provider, TLS13).await.unwrap().2
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_ranks_the_key_exchange_groups_a_client_offers() {
+    // rustls ranks the groups a client offers (since 0.23.49; before, the client's order
+    // decided): the hybrid first, then P-384, then X25519 and P-256, between which the
+    // client's order decides. The docs say so. If an update changes the ranking, this fails
+    // and the docs change.
+    assert_eq!(
+        group_for(vec![&kx::X25519, kx::X25519MLKEM768]).await,
+        "X25519MLKEM768"
+    );
+    assert_eq!(
+        group_for(vec![&kx::X25519, &kx::P256, &kx::P384]).await,
+        "secp384r1"
+    );
+    assert_eq!(group_for(vec![&kx::X25519, &kx::P256]).await, "X25519");
+    assert_eq!(group_for(vec![&kx::P256, &kx::X25519]).await, "secp256r1");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -260,6 +275,8 @@ async fn a_tls12_client_still_connects_and_gets_aes256() {
         .unwrap();
     assert_eq!(got.0, "TLSv1_2");
     assert_eq!(got.1, "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384");
+    // The hybrid is TLS 1.3 only; the ranking picks P-384 from the classical groups.
+    assert_eq!(got.2, "secp384r1");
 }
 
 #[tokio::test(flavor = "multi_thread")]

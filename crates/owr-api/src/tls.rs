@@ -309,11 +309,12 @@ fn certificate_builder(
 /// * Cipher suites: AES-256-GCM only, one suite per protocol version. With graviola's full
 ///   list the client's order decides, and browsers put AES-128 first.
 /// * Key exchange: the server accepts the hybrid post-quantum `X25519MLKEM768` and the
-///   classical X25519, P-384 and P-256. rustls picks the first group of the *client's* list
-///   that is in this set, so a client gets the hybrid when it ranks it first (current
-///   Chrome, Edge and Firefox do); the order of the list below has no effect. The set is
-///   listed here rather than inherited, so a provider update cannot add or drop a group
-///   unnoticed (`tests/network.rs` pins what is negotiated).
+///   classical X25519, P-384 and P-256. Of the groups a client offers from this set, rustls
+///   picks by its own ranking: the hybrid, then P-384, then X25519 and P-256 (between these
+///   two the client's order decides). A client that offers the hybrid gets it, wherever it
+///   ranks it; the order of the list below has no effect. The set is listed here rather than
+///   inherited, so a provider update cannot add or drop a group unnoticed
+///   (`tests/network.rs` pins what is negotiated).
 fn server_crypto_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: vec![

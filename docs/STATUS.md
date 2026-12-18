@@ -1,4 +1,4 @@
-# Project status (2026-12-09)
+# Project status (2026-12-18)
 
 Where FerriteWRT stands and what the next hardware session must do. Read this before
 touching a router.
@@ -16,10 +16,12 @@ touching a router.
   dependency advisories reported since rc.2 (RUSTSEC-2026-0620, -0649, -0650, -0659) are
   cleared by `ed25519-dalek` 3.0 and a lockfile update; the HTTPS server offers AES-256-GCM
   only, pins with handshake tests what is negotiated (the hybrid post-quantum key exchange for
-  clients that rank it first) and generates P-384 certificates (existing certificates are
-  kept; the upgrade path removes them when it installs v0.3.0-rc.2 or older, which cannot
-  read a P-384 key); the `ferrite-forge` skill is also offered to Codex and Gemini CLI from
-  `.agents/skills/` (one procedure, which the Claude Code skill reads).
+  every client that offers it, then P-384) and generates P-384 certificates (existing
+  certificates are kept; the upgrade path removes them when it installs v0.3.0-rc.2 or older,
+  which cannot read a P-384 key); the `ferrite-forge` skill is also offered to Codex and
+  Gemini CLI from `.agents/skills/` (one procedure, which the Claude Code skill reads); the
+  release workflow pins its actions to commits, builds the signing tool without a restored
+  cache and keeps the kernel version in the published manifest (not run yet).
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -73,6 +75,8 @@ a failing test fails the script).
 - The HTTPS policy (AES-256-GCM only, hybrid `X25519MLKEM768` key exchange) has not been
   checked against phone browsers (Android Chrome, Samsung Internet, iOS Safari); it was
   measured with desktop Chrome, Edge and Firefox and with Schannel and OpenSSL clients only.
+  The browsers were measured before rustls 0.23.49 made the server rank the key exchange
+  groups; with it only OpenSSL 4.1 and Schannel were measured.
 - The downgrade guard (removing the HTTPS certificate when installing v0.3.0-rc.2 or older)
   is host-tested only: it has not run in init's shutdown on a router.
 - The `ferrite-forge` skill has not been run with Codex or Gemini CLI. It sits in the folder

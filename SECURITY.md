@@ -32,7 +32,7 @@ kernel or the kept C daemons, and side channels on the SoC.
   accepted. `ct state invalid` is dropped. Port forwards are explicit per-rule.
 - **Management plane is LAN-only, HTTPS-only**: the API binds to the LAN bridge
   address, serves TLS 1.2/1.3 with AES-256-GCM only, with the hybrid post-quantum key
-  exchange `X25519MLKEM768` for clients that rank it first (current Chrome, Edge and
+  exchange `X25519MLKEM768` for every client that offers it (current Chrome, Edge and
   Firefox do) and a classical fallback, using a locally generated P-384 certificate (P-256
   on a router set up with an earlier build) whose SHA-256 fingerprint is shown in the UI
   for pinning. No plaintext HTTP in production.
@@ -73,10 +73,11 @@ kernel or the kept C daemons, and side channels on the SoC.
 ## Post-quantum status
 
 - **Key exchange (HTTPS)**: the management API accepts the hybrid `X25519MLKEM768` (ML-KEM-768
-  with X25519), and a browser that ranks it first gets it; current Chrome, Edge and Firefox
-  do, so their sessions recorded today cannot be decrypted later with a quantum computer. The
-  choice is the client's: the server does not force the hybrid, and clients without it use
-  X25519, P-384 or P-256.
+  with X25519), and the server picks it for every client that offers it, wherever the client
+  ranks it; current Chrome, Edge and Firefox offer it, so their sessions recorded today cannot
+  be decrypted later with a quantum computer. The hybrid is not required: a client without it
+  uses P-384 if it offers that, otherwise X25519 or P-256, and such a session has no
+  post-quantum protection.
 - **Authentication is classical**: the HTTPS certificate is ECDSA (P-384; P-256 on a router
   set up with an earlier build) and releases are signed with Ed25519. Recorded traffic does
   not put either at risk; a large quantum computer could forge both. A second, post-quantum
