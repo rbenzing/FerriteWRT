@@ -113,8 +113,9 @@ field-path errors.
 ## Runtime (owr-init)
 
 Boot: the kernel runs `/sbin/init`, a symlink to `owr-init` that replaces procd's ->
-mount proc/sys/dev/run -> mount overlay (`PARTLABEL=rootfs_data`, f2fs, create on first
-boot; skipped when `/` is a RAM filesystem, i.e. the initramfs test image) -> load board +
+mount proc/sys/dev/run -> mount overlay (`PARTLABEL=rootfs_data`, f2fs, created on first
+boot and erased when other firmware left it; skipped when `/` is a RAM filesystem, i.e. the
+initramfs test image) -> load board +
 config -> start journal -> netlink uevent listener (coldplug) -> `owr-apply boot`
 (network, firewall, wifi, daemon configs) -> supervise services (hostapd per radio and
 dnsmasq, both confined by `owr-init --sandbox`; `owr-netd`; `owr-api`) with exponential

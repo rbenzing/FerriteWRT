@@ -80,40 +80,38 @@ fn mkfs_if_needed(dev: &str, fstype: &str, disk: Option<&str>) -> Result<(), Ste
     let step = format!("mkfs-if-needed {dev} ({fstype})");
     let path = resolve_device(dev, disk)?;
     let mut head = vec![0u8; PROBE_BYTES];
-    // A read error must never be mistaken for "blank": formatting would destroy data.
+    // A read error must never lead to a format: it says nothing about what the device holds.
     File::open(&path)
         .and_then(|mut f| f.read_exact(&mut head))
         .map_err(|e| fail(&step, format!("probing {path}: {e}")))?;
     match probe_decision(fstype, &head) {
-        ProbeDecision::Present => Ok(()),
-        ProbeDecision::Mismatch(found) => Err(fail(
-            &step,
-            format!(
-                "{path} holds {found} and not a blank {fstype} target; refusing to overwrite \
-                 (data preserved, booting failsafe)"
-            ),
-        )),
+        ProbeDecision::Present => return Ok(()),
+        ProbeDecision::ShortRead => {
+            return Err(fail(&step, format!("probing {path}: short read")));
+        }
         ProbeDecision::Format => {
             tracing::warn!("{path}: blank device, formatting as {fstype} (first boot)");
-            let label = match parse_source(dev) {
-                SourceSpec::PartLabel(l) | SourceSpec::Plain(l) => {
-                    l.rsplit('/').next().unwrap_or(l)
-                }
-            };
-            let status = match fstype {
-                "f2fs" => Command::new("/usr/sbin/mkfs.f2fs")
-                    .args(["-f", "-l", label, &path])
-                    .status(),
-                _ => Command::new("/usr/sbin/mkfs.ext4")
-                    .args(["-F", "-L", label, &path])
-                    .status(),
-            };
-            match status {
-                Ok(s) if s.success() => Ok(()),
-                Ok(s) => Err(fail(&step, format!("mkfs exited with {s}"))),
-                Err(e) => Err(fail(&step, format!("running mkfs: {e}"))),
-            }
         }
+        ProbeDecision::Replace(found) => tracing::warn!(
+            "{path} holds {found}, left by other firmware or damaged: formatting as {fstype} \
+             (what was on it is lost)"
+        ),
+    }
+    let label = match parse_source(dev) {
+        SourceSpec::PartLabel(l) | SourceSpec::Plain(l) => l.rsplit('/').next().unwrap_or(l),
+    };
+    let status = match fstype {
+        "f2fs" => Command::new("/usr/sbin/mkfs.f2fs")
+            .args(["-f", "-l", label, &path])
+            .status(),
+        _ => Command::new("/usr/sbin/mkfs.ext4")
+            .args(["-F", "-L", label, &path])
+            .status(),
+    };
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(fail(&step, format!("mkfs exited with {s}"))),
+        Err(e) => Err(fail(&step, format!("running mkfs: {e}"))),
     }
 }
 

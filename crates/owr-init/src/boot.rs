@@ -12,8 +12,13 @@
 //!
 //! The counter and marker live on the persistent partition, which is mounted before the
 //! decision (see [`crate::mounts`]); paths below are relative to the data partition's `upper/`.
+//!
+//! Before any of that is read, [`claim_data_partition`] makes sure the partition is ours: one
+//! that other firmware left behind is erased, so its files never become part of the root.
 
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use owr_common::paths::CONFIG_DIR;
@@ -315,9 +320,92 @@ pub fn hostname_from_config(text: &str) -> Option<String> {
     valid_hostname(name).then(|| name.to_owned())
 }
 
+/// The persistent config directory inside a data partition mounted at `root`.
+fn config_dir_in(root: &Path) -> PathBuf {
+    root.join("upper").join(CONFIG_DIR.trim_start_matches('/'))
+}
+
 /// Persistent config directory as seen *before* `pivot_root` (inside the data partition).
 pub fn data_config_dir() -> PathBuf {
-    PathBuf::from(format!("{DATA_MOUNT}/upper{CONFIG_DIR}"))
+    config_dir_in(Path::new(DATA_MOUNT))
+}
+
+/// What [`claim_data_partition`] found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataClaim {
+    /// Our settings directory is there: nothing was touched.
+    Ours,
+    /// It is not: other firmware's data, or a partition formatted a moment ago. This many
+    /// entries of its root were removed.
+    Erased(usize),
+}
+
+/// Is `path` a directory (a symlink is not)? Absent, or below something that is not a
+/// directory, is "no"; any other error is returned, so that an I/O error is never read as
+/// "not ours".
+fn is_dir(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Does the data partition mounted at `root` hold our settings directory? Every directory on
+/// the way to it must be a real one: through a link, a directory outside the partition (the
+/// read-only root has one of the same name) would answer for it.
+fn has_our_settings(root: &Path) -> io::Result<bool> {
+    let mut path = root.to_path_buf();
+    for part in config_dir_in(Path::new("")).components() {
+        path.push(part);
+        if !is_dir(&path)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A directory that `mkfs.ext4` creates in every filesystem. It belongs to the filesystem and
+/// not to an overlay, so it is no sign of other firmware and it stays.
+const LOST_AND_FOUND: &str = "lost+found";
+
+/// Make the data partition mounted at `root` ours before anything on it is used.
+///
+/// The partition can hold a filesystem of the expected kind that other firmware created (the
+/// router was flashed over it). Its `upper/` must never become the upper layer of our root:
+/// its files would replace ours. What marks a partition as ours is our settings directory
+/// inside it, which every normal boot creates (the boot counter lives there) and which a
+/// factory reset removes together with everything else of value. Without it, everything on the
+/// partition is removed.
+///
+/// An erase that was interrupted starts again at the next boot. On an error nothing may be
+/// assumed about the partition, and the caller must not use it.
+pub fn claim_data_partition(root: &Path) -> io::Result<DataClaim> {
+    if has_our_settings(root)? {
+        return Ok(DataClaim::Ours);
+    }
+    let mut erased = 0usize;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_name() == LOST_AND_FOUND {
+            continue;
+        }
+        // `file_type` does not follow a symlink: the link is removed, not its target.
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+        erased = erased.saturating_add(1);
+    }
+    Ok(DataClaim::Erased(erased))
 }
 
 /// One-shot marker (pre-pivot path): wipe the persistent overlay on the next boot.
@@ -661,5 +749,215 @@ mod tests {
         assert_eq!(hostname_from_config("[system]\n"), None);
         assert_eq!(hostname_from_config("not toml ["), None);
         assert_eq!(hostname_from_config("[system]\nhostname = 5\n"), None);
+    }
+
+    /// A data partition as other firmware leaves it: an overlay with its own files.
+    fn foreign_partition() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("upper/etc/config")).unwrap();
+        fs::write(root.join("upper/etc/config/network"), "config interface\n").unwrap();
+        fs::create_dir_all(root.join("work/work")).unwrap();
+        fs::write(root.join(".fs_state"), "2").unwrap();
+        dir
+    }
+
+    fn names(root: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The settings directory of this firmware inside a data partition, with a config file.
+    fn add_settings(root: &Path) -> PathBuf {
+        let config = root.join("upper/etc/ferritewrt");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("config.toml"), "schema = 1\n").unwrap();
+        config
+    }
+
+    #[test]
+    fn a_data_partition_of_other_firmware_is_erased() {
+        let dir = foreign_partition();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(3)
+        );
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_new_data_partition_has_nothing_to_erase() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(0)
+        );
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_data_partition_with_our_settings_is_left_alone() {
+        // Everything else on it stays as well, whatever it is.
+        let dir = foreign_partition();
+        let config = add_settings(dir.path());
+        fs::write(dir.path().join(".factory-reset"), "1\n").unwrap();
+        assert_eq!(claim_data_partition(dir.path()).unwrap(), DataClaim::Ours);
+        assert_eq!(
+            names(dir.path()),
+            [".factory-reset", ".fs_state", "upper", "work"]
+        );
+        assert!(config.join("config.toml").is_file());
+        assert!(dir.path().join("upper/etc/config/network").is_file());
+    }
+
+    #[test]
+    fn what_the_first_boot_writes_survives_the_next_boot() {
+        let dir = foreign_partition();
+        claim_data_partition(dir.path()).unwrap();
+        let config = add_settings(dir.path());
+        assert_eq!(claim_data_partition(dir.path()).unwrap(), DataClaim::Ours);
+        assert!(config.join("config.toml").is_file());
+    }
+
+    #[test]
+    fn a_file_named_like_the_settings_directory_does_not_make_a_partition_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("upper/etc")).unwrap();
+        fs::write(dir.path().join("upper/etc/ferritewrt"), "x").unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(1)
+        );
+        // Nor does a file where a directory of that path should be.
+        fs::write(dir.path().join("upper"), "x").unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(1)
+        );
+    }
+
+    #[test]
+    fn a_data_partition_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(claim_data_partition(&dir.path().join("not-mounted")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn erasing_removes_a_symlink_and_not_what_it_points_to() {
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("keep"), "x").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        // A link named like our settings directory is not a directory either.
+        fs::create_dir_all(dir.path().join("upper/etc")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("upper/etc/ferritewrt"))
+            .unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(2)
+        );
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+        assert!(outside.path().join("keep").is_file());
+    }
+
+    #[test]
+    fn the_lost_and_found_of_an_ext4_filesystem_is_not_other_firmwares_data() {
+        // mkfs.ext4 creates it, so a partition formatted a moment ago holds it.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("lost+found")).unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(0)
+        );
+        // It stays when the rest is erased: it belongs to the filesystem, not to an overlay.
+        fs::create_dir_all(dir.path().join("upper/etc/config")).unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(1)
+        );
+        assert_eq!(names(dir.path()), ["lost+found"]);
+    }
+
+    /// Our settings directory somewhere else, which a link inside a partition could point at.
+    #[cfg(unix)]
+    fn settings_elsewhere() -> tempfile::TempDir {
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(outside.path().join("etc/ferritewrt")).unwrap();
+        fs::write(outside.path().join("etc/ferritewrt/config.toml"), "x").unwrap();
+        outside
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_on_the_way_to_the_settings_directory_does_not_make_a_partition_ours() {
+        use std::os::unix::fs::symlink;
+        let outside = settings_elsewhere();
+        // `upper` itself is a link (to a tree that has etc/ferritewrt).
+        let dir = tempfile::tempdir().unwrap();
+        symlink(outside.path(), dir.path().join("upper")).unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(1)
+        );
+        // `upper/etc` is a link.
+        fs::create_dir(dir.path().join("upper")).unwrap();
+        symlink(outside.path().join("etc"), dir.path().join("upper/etc")).unwrap();
+        assert_eq!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(1)
+        );
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+        assert!(outside.path().join("etc/ferritewrt/config.toml").is_file());
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_error_while_looking_for_our_settings_erases_nothing() {
+        let dir = foreign_partition();
+        let upper = dir.path().join("upper");
+        set_mode(&upper, 0o000);
+        // Root reads any directory: nothing to test then.
+        if fs::read_dir(&upper).is_ok() {
+            set_mode(&upper, 0o755);
+            return;
+        }
+        let claim = claim_data_partition(dir.path());
+        set_mode(&upper, 0o755);
+        assert_eq!(claim.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(names(dir.path()), [".fs_state", "upper", "work"]);
+        assert!(dir.path().join("upper/etc/config/network").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_erase_that_fails_is_an_error_and_the_next_one_finishes_it() {
+        let dir = foreign_partition();
+        let locked = dir.path().join("upper/etc/config");
+        set_mode(&locked, 0o555);
+        // Root removes files from any directory: nothing to test then.
+        if fs::write(locked.join("probe"), "x").is_ok() {
+            set_mode(&locked, 0o755);
+            return;
+        }
+        let claim = claim_data_partition(dir.path());
+        set_mode(&locked, 0o755);
+        assert_eq!(claim.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(dir.path().join("upper/etc/config/network").is_file());
+        assert!(matches!(
+            claim_data_partition(dir.path()).unwrap(),
+            DataClaim::Erased(1..=3)
+        ));
+        assert_eq!(names(dir.path()), Vec::<String>::new());
     }
 }

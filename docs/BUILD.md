@@ -78,6 +78,12 @@ entry 1, "Load Firmware via TFTP then write to eMMC", serves `factory.bin` that 
 `ferritewrt-*-factory.bin` under that file name, or change `bootfile_firmware`). The patch
 does not describe a web recovery; that belongs to the stock U-Boot.
 
+**The first boot from flash erases the data partition.** `rootfs_data` belongs to the firmware.
+If it holds anything but FerriteWRT's own settings (the overlay of the stock firmware or of
+OpenWrt, another filesystem, leftovers of a wipe), `owr-init` formats or empties it on the first
+boot and logs what it found; settings of the previous firmware are gone. A router that already
+runs FerriteWRT keeps its settings. Not run on a router yet.
+
 ## Safe first test: initramfs over TFTP (nothing is written)
 
 1. Serial console on the UART header, 115200 8N1 (`stdout-path` in the DTS). Stop U-Boot.

@@ -24,14 +24,15 @@ use super::shutdown;
 use super::watchdog::Watchdog;
 use super::{buttons, console_log, init_tracing};
 use crate::boot::{
-    BOOTCOUNT_NAME, BootDecision, BootInputs, BootPlan, DEFAULT_HOSTNAME, MARKER_NAME,
-    data_config_dir, decide, factory_reset_marker, hostname_from_config, is_initramfs_boot,
-    parse_bootcount,
+    BOOTCOUNT_NAME, BootDecision, BootInputs, BootPlan, DEFAULT_HOSTNAME, DataClaim, MARKER_NAME,
+    claim_data_partition, data_config_dir, decide, factory_reset_marker, hostname_from_config,
+    is_initramfs_boot, parse_bootcount,
 };
 use crate::journal::{Journal, shared};
 use crate::led::{LEDS_ROOT, LedState, led_writes};
 use crate::mounts::{
-    BootMode, DATA_MOUNT, base_plan, parse_mountinfo, root_fstype, root_plan, storage_plan,
+    BootMode, DATA_MOUNT, MountStep, base_plan, parse_mountinfo, root_fstype, root_plan,
+    storage_plan,
 };
 use crate::sandbox;
 use crate::services::{
@@ -175,8 +176,31 @@ struct DataState {
     error: bool,
 }
 
-/// Format-if-blank and mount the data partition. Never touched when booted from an initramfs
-/// test image.
+/// Make sure the mounted data partition is ours (see [`claim_data_partition`]); what other
+/// firmware left on it is erased. An error means the partition must not be used.
+fn claim_data() -> bool {
+    match claim_data_partition(Path::new(DATA_MOUNT)) {
+        Ok(DataClaim::Ours) => true,
+        Ok(DataClaim::Erased(0)) => {
+            tracing::info!("new data partition");
+            true
+        }
+        Ok(DataClaim::Erased(n)) => {
+            tracing::warn!(
+                "data partition held data of other firmware (none of our settings): erased \
+                 ({n} entries)"
+            );
+            true
+        }
+        Err(e) => {
+            tracing::error!("cannot take over the data partition: {e}");
+            false
+        }
+    }
+}
+
+/// Format the data partition unless it holds the expected filesystem, mount it and make sure
+/// it is ours. Never touched when booted from an initramfs test image.
 fn mount_data(board: Option<&Board>, initramfs: bool) -> DataState {
     let mut state = DataState {
         has_data: false,
@@ -191,6 +215,16 @@ fn mount_data(board: Option<&Board>, initramfs: bool) -> DataState {
                 state.has_data = true;
                 if let Err(e) = run_steps(&steps, Some(&b.storage.device)) {
                     tracing::error!("data partition unavailable: {e}");
+                    state.error = true;
+                } else if !claim_data() {
+                    // Not ours and not erased: it must not stay mounted under the failsafe
+                    // overlay that the storage error leads to.
+                    let unmount = MountStep::Umount {
+                        target: DATA_MOUNT.into(),
+                    };
+                    if let Err(e) = run_steps(&[unmount], None) {
+                        tracing::warn!("cannot unmount the data partition: {e}");
+                    }
                     state.error = true;
                 }
             }
