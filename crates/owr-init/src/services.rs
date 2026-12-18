@@ -84,10 +84,13 @@ pub fn rescue_shell() -> ServiceSpec {
     s
 }
 
+/// A daemon that is restarted for ever. It is `optional`: the router can be managed, and so
+/// repaired, without it, and a reset would not bring it back.
 fn daemon(name: &str, exec: &[&str]) -> ServiceSpec {
     let mut s = ServiceSpec::new(name, exec);
     s.restart = RestartPolicy::Always;
     s.depends_on = vec!["owr-apply".to_owned()];
+    s.optional = true;
     s
 }
 
@@ -118,9 +121,10 @@ pub fn build_services(ctx: &ServiceContext) -> Vec<ServiceSpec> {
     dnsmasq.condition_path_exists = Some(dnsmasq_conf.into());
 
     // The management UI is how a broken config gets fixed: it needs the drivers (network
-    // devices), not the applied config.
+    // devices), not the applied config. It is the one daemon the boot fails without.
     let mut api = daemon("owr-api", &[API_BIN]);
     api.depends_on = vec!["kmodloader".to_owned()];
+    api.optional = false;
 
     // pppd for a PPPoE WAN: owr-apply writes its options only when the WAN is PPPoE.
     let pppoe_conf = format!("{RUN_DIR}/{PPPOE_CONF}");
@@ -151,6 +155,7 @@ pub fn build_services(ctx: &ServiceContext) -> Vec<ServiceSpec> {
     if ctx.ssh_enabled {
         let mut ssh = ServiceSpec::new("dropbear", &["/usr/sbin/dropbear", "-F", "-R"]);
         ssh.restart = RestartPolicy::Always;
+        ssh.optional = true;
         out.push(ssh);
     }
     out
@@ -310,6 +315,16 @@ mod tests {
         assert!(!netd.oneshot, "the network daemon runs until stopped");
         let api = specs.iter().find(|s| s.name == "owr-api").unwrap();
         assert_eq!(api.exec, ["/sbin/owr-api"]);
+        // The boot waits for what the management UI needs, and fails without it. Every
+        // other daemon is optional: the watchdog must never reset the board because of it.
+        let mut with_ssh = ctx();
+        with_ssh.ssh_enabled = true;
+        let required: Vec<String> = build_services(&with_ssh)
+            .into_iter()
+            .filter(|s| !s.optional)
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(required, ["kmodloader", "owr-apply", "owr-api"]);
         let ppp = specs.iter().find(|s| s.name == PPPOE_SERVICE).unwrap();
         assert_eq!(
             ppp.exec,
@@ -446,6 +461,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(specs[0].restart, RestartPolicy::Always);
+        assert!(
+            !specs[0].optional,
+            "the boot waits for a service unless told otherwise"
+        );
+        let optional = "[[service]]\nname = \"s\"\nexec = [\"/x\"]\noptional = true\n";
+        assert!(parse_services_toml(optional).unwrap()[0].optional);
         assert!(
             parse_services_toml("[[service]]\nname = \"s\"\nexec = [\"/x\"]\nbogus = 1\n").is_err()
         );

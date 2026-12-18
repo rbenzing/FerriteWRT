@@ -91,6 +91,15 @@ All notable changes to FerriteWRT are recorded here. The format follows
   Added). `p256` is now a test-only dependency of `owr-api`.
 
 ### Fixed
+- A daemon that could not be started no longer resets the router (`owr-init`). The boot
+  counted as running only when every service was up, so one that could never be started
+  (its program missing with the sandbox off, or the system out of memory or processes) kept
+  the boot from ever counting as running: after 120 s the watchdog reset the board, and the
+  third such boot was a failsafe boot, at every power-on. The boot now waits only for what
+  the management UI needs (`kmodloader`, `owr-apply boot`, `owr-api`); dnsmasq, `owr-netd`,
+  pppd, hostapd and dropbear are optional: their failure is logged, shown in the status and
+  on the LED, and never resets the board. A daemon that started and then crashed did not
+  reset the board before either, but it could delay "running" by its restart delay.
 - The release manifest and `build-info.txt` said `"kernel": "unknown"` (v0.3.0-rc.1 and -rc.2):
   the image build looked for a `CONFIG_LINUX_*` symbol that OpenWrt does not set for a target's
   default kernel. It now reads the version from the kernel build tree (`linux-6.18.60`). The

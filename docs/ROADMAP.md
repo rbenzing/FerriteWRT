@@ -46,6 +46,8 @@ Done on `main` since v0.3.0-rc.2:
 - First boot over other firmware: `owr-init` formats the data partition unless it holds the
   expected filesystem and empties one without FerriteWRT settings, where it used to refuse
   (failsafe at every boot) or to reuse a foreign overlay. Not run on the router yet.
+- Boot health: only `kmodloader`, `owr-apply boot` and `owr-api` decide whether a boot is
+  running; a daemon that cannot be started never makes the watchdog reset the board.
 
 Open:
 - WAN IPv6 (done, untested on hardware): the DHCPv6 prefix-delegation client (`owr-net`,

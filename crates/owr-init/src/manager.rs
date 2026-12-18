@@ -139,6 +139,11 @@ impl Manager {
         self.services().any(Supervisor::is_failed)
     }
 
+    /// A service the boot cannot do without (one that is not `optional`) has failed.
+    pub fn required_failed(&self) -> bool {
+        self.services().any(|s| s.is_failed() && !s.spec().optional)
+    }
+
     /// No service has a process or a pending restart.
     pub fn all_down(&self) -> bool {
         self.services()
@@ -286,12 +291,14 @@ impl Manager {
         out
     }
 
-    /// Everything wanted is up: each service is ready, or is deliberately skipped because its
-    /// condition path does not exist. Used to decide that the boot reached "running".
+    /// Everything the boot waits for is up: each service is ready, or is `optional`, or is
+    /// deliberately skipped because its condition path does not exist. Used to decide that the
+    /// boot reached "running".
     pub fn settled(&self, exists: &dyn Fn(&Path) -> bool) -> bool {
         let ready = self.ready_flags();
         self.slots.iter().all(|s| {
             s.sup.is_ready()
+                || s.sup.spec().optional
                 || (s.pending && Self::deps_ready(s, &ready) && !Self::condition_ok(s, exists))
         })
     }
@@ -663,5 +670,53 @@ mod tests {
             m.deliver("a", Event::StartRequested, t0);
         }
         assert!(m.any_failed());
+    }
+
+    /// Fail `name` until it gives up.
+    fn fail(m: &mut Manager, name: &str, now: Instant) {
+        // A start request out of the failed state would revive it: check in between.
+        for _ in 0..crate::service::FAILURE_LIMIT {
+            m.deliver(name, Event::SpawnFailed, now);
+            if m.get(name).unwrap().is_failed() {
+                return;
+            }
+            m.deliver(name, Event::StartRequested, now);
+        }
+    }
+
+    #[test]
+    fn an_optional_service_neither_holds_the_boot_back_nor_fails_it() {
+        let t0 = Instant::now();
+        let mut wifi = spec("wifi", &[]);
+        wifi.optional = true;
+        let mut m = Manager::new(vec![spec("api", &[]), wifi]).unwrap();
+        m.start_all();
+        m.poll(t0, &always);
+        assert!(!m.settled(&always), "api is still starting");
+        run(&mut m, "api", 1, t0);
+        assert!(
+            m.settled(&always),
+            "wifi is not up, and the boot does not wait for it"
+        );
+        fail(&mut m, "wifi", t0);
+        assert!(m.any_failed(), "the failure is still reported");
+        assert!(!m.required_failed());
+        assert!(m.settled(&always));
+    }
+
+    #[test]
+    fn a_service_that_is_not_optional_holds_the_boot_back_and_fails_it() {
+        let t0 = Instant::now();
+        let mut wifi = spec("wifi", &[]);
+        wifi.optional = true;
+        let mut m = Manager::new(vec![spec("api", &[]), wifi]).unwrap();
+        m.start_all();
+        m.poll(t0, &always);
+        run(&mut m, "wifi", 1, t0);
+        assert!(!m.settled(&always), "api is still starting");
+        assert!(!m.required_failed());
+        fail(&mut m, "api", t0);
+        assert!(m.required_failed());
+        assert!(!m.settled(&always));
     }
 }
