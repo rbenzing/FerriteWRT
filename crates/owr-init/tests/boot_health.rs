@@ -2,28 +2,38 @@
 //! "running", and when does init stop petting the watchdog (which resets the board)?
 //!
 //! The runtime (`linux::runtime`) is a thin loop around the pure pieces driven here in the
-//! same order: reap exits, `Manager::poll`, `Manager::settled`, `BootTracker::observe`,
-//! `should_inhibit`.
+//! same order: reap exits, `Manager::poll`, health probes, `Manager::settled`,
+//! `BootTracker::observe`, `should_inhibit`.
 
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)] // test helpers: fail loudly
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use owr_init::boot::{BootTracker, Progress};
 use owr_init::manager::{Directive, Manager};
-use owr_init::service::{Command, Event, ExitStatus};
-use owr_init::services::{ServiceContext, build_services};
+use owr_init::service::{Command, Event, ExitStatus, Signal, State};
+use owr_init::services::{APPLY_TIMEOUT_MS, ServiceContext, build_services};
 use owr_init::watchdog::{InhibitInputs, should_inhibit};
 
 /// What a program does when init starts it.
 #[derive(Debug, Clone, Copy)]
 enum Program {
+    /// Starts and keeps running. Every program not named in a test does this.
+    Runs,
     /// Exits with this code after this long (oneshots, and daemons that crash).
     Exits(Duration, i32),
     /// Cannot be started at all (the spawn fails).
     CannotStart,
+    /// Runs until init terminates it and never does its job.
+    Hangs,
+    /// The management API as it is built: it listens on the LAN address, which exists only
+    /// once `owr-apply` has configured the network. Started before that, it exits with an
+    /// error. `owr-api` does this unless a test names another program for it.
+    Api,
+    /// Listens like a healthy API, then exits with this code after this long.
+    ListensThenExits(Duration, i32),
 }
 
 /// What happened during a simulated boot.
@@ -37,11 +47,19 @@ struct Outcome {
     failed: Vec<String>,
 }
 
+/// Time the API needs from its start until it listens, or until it gives up on its address.
+const API_START: Duration = Duration::from_millis(300);
+
 struct Sim {
     manager: Manager,
     programs: HashMap<&'static str, Program>,
-    exits: Vec<(Instant, u32)>,
-    exit_codes: HashMap<u32, i32>,
+    /// How long after its start `owr-apply` has given the LAN its address; `None`: never.
+    lan_after: Option<Duration>,
+    lan_from: Option<Instant>,
+    exits: Vec<(Instant, u32, ExitStatus)>,
+    live: HashSet<u32>,
+    /// Since when a process passes init's health check (the API: since it listens).
+    healthy_from: HashMap<u32, Instant>,
     next_pid: u32,
 }
 
@@ -49,30 +67,98 @@ impl Sim {
     fn exec(&mut self, directives: Vec<Directive>, now: Instant) {
         let mut queue: VecDeque<Directive> = directives.into();
         while let Some(d) = queue.pop_front() {
-            let Command::Spawn(spec) = d.command else {
-                continue;
-            };
-            let event = match self.programs.get(spec.name.as_str()) {
-                Some(Program::CannotStart) => Event::SpawnFailed,
-                program => {
-                    self.next_pid += 1;
-                    if let Some(Program::Exits(after, code)) = program {
-                        self.exits.push((now + *after, self.next_pid));
-                        self.exit_codes.insert(self.next_pid, *code);
-                    }
-                    Event::Spawned { pid: self.next_pid }
+            match d.command {
+                Command::Spawn(spec) => {
+                    let event = self.spawn(&spec.name, now);
+                    queue.extend(self.manager.deliver(&d.service, event, now).unwrap());
                 }
-            };
-            queue.extend(self.manager.deliver(&d.service, event, now).unwrap());
+                Command::Kill { pid, signal } => self.kill(pid, signal, now),
+                Command::ScheduleTick(_) | Command::Log(..) => {}
+            }
+        }
+    }
+
+    fn spawn(&mut self, name: &str, now: Instant) -> Event {
+        let default = if name == "owr-api" {
+            Program::Api
+        } else {
+            Program::Runs
+        };
+        let program = self.programs.get(name).copied().unwrap_or(default);
+        if matches!(program, Program::CannotStart) {
+            return Event::SpawnFailed;
+        }
+        self.next_pid += 1;
+        let pid = self.next_pid;
+        self.live.insert(pid);
+        if name == "owr-apply" && self.lan_from.is_none() {
+            self.lan_from = self.lan_after.map(|after| now + after);
+        }
+        match program {
+            Program::Runs => {
+                self.healthy_from.insert(pid, now);
+            }
+            Program::Exits(after, code) => {
+                self.exits.push((now + after, pid, ExitStatus::Code(code)));
+            }
+            Program::Api if self.lan_from.is_some_and(|from| from <= now) => {
+                self.healthy_from.insert(pid, now + API_START);
+            }
+            Program::Api => self.exits.push((now + API_START, pid, ExitStatus::Code(1))),
+            Program::ListensThenExits(after, code) => {
+                self.healthy_from.insert(pid, now + API_START);
+                self.exits.push((now + after, pid, ExitStatus::Code(code)));
+            }
+            Program::Hangs | Program::CannotStart => {}
+        }
+        Event::Spawned { pid }
+    }
+
+    /// Every program here ends at once when it is told to.
+    fn kill(&mut self, pid: u32, signal: Signal, now: Instant) {
+        let status = match signal {
+            Signal::Term => ExitStatus::Signal(15),
+            Signal::Kill => ExitStatus::Signal(9),
+            Signal::Hup => return,
+        };
+        if self.live.contains(&pid) {
+            self.exits.retain(|(_, p, _)| *p != pid);
+            self.exits.push((now, pid, status));
         }
     }
 
     fn reap(&mut self, now: Instant) {
-        let (due, later): (Vec<_>, Vec<_>) = self.exits.iter().partition(|(at, _)| *at <= now);
+        let (due, later): (Vec<_>, Vec<_>) =
+            self.exits.iter().copied().partition(|(at, ..)| *at <= now);
         self.exits = later;
-        for (_, pid) in due {
-            let status = ExitStatus::Code(self.exit_codes.remove(&pid).unwrap());
+        for (_, pid, status) in due {
+            self.live.remove(&pid);
+            self.healthy_from.remove(&pid);
             let directives = self.manager.on_exit(pid, status, now);
+            self.exec(directives, now);
+        }
+    }
+
+    /// What the runtime does for each running service that has a health check, every 2 to 3 s
+    /// (here: every 2 s).
+    fn probe_health(&mut self, now: Instant) {
+        let targets: Vec<(String, u32)> = self
+            .manager
+            .services()
+            .filter(|s| s.spec().health.is_some())
+            .filter_map(|s| match s.state() {
+                State::Running { pid, .. } => Some((s.name().to_owned(), pid)),
+                _ => None,
+            })
+            .collect();
+        for (name, pid) in targets {
+            let healthy = self.healthy_from.get(&pid).is_some_and(|from| *from <= now);
+            let event = if healthy {
+                Event::HealthOk
+            } else {
+                Event::HealthFail
+            };
+            let directives = self.manager.deliver(&name, event, now).unwrap();
             self.exec(directives, now);
         }
     }
@@ -81,9 +167,16 @@ impl Sim {
 /// Seconds simulated: well past the boot deadline and the crash-loop limit of a service.
 const SECS: u64 = 400;
 
+/// In a healthy boot the LAN has its address one second into `owr-apply boot`.
+const LAN_AFTER: Option<Duration> = Some(Duration::from_secs(1));
+
 /// Boot a router with two radios and SSH. Programs not named in `programs` start and keep
-/// running.
+/// running (`owr-api`: see [`Program::Api`]).
 fn boot(programs: &[(&'static str, Program)]) -> Outcome {
+    boot_with(LAN_AFTER, programs)
+}
+
+fn boot_with(lan_after: Option<Duration>, programs: &[(&'static str, Program)]) -> Outcome {
     let specs = build_services(&ServiceContext {
         failsafe: false,
         apply_present: true,
@@ -99,8 +192,11 @@ fn boot(programs: &[(&'static str, Program)]) -> Outcome {
     let mut sim = Sim {
         manager: Manager::new(specs).unwrap(),
         programs: all,
+        lan_after,
+        lan_from: None,
         exits: Vec::new(),
-        exit_codes: HashMap::new(),
+        live: HashSet::new(),
+        healthy_from: HashMap::new(),
         next_pid: 100,
     };
     let start = Instant::now();
@@ -119,6 +215,9 @@ fn boot(programs: &[(&'static str, Program)]) -> Outcome {
         sim.reap(now);
         let directives = sim.manager.poll(now, &exists);
         sim.exec(directives, now);
+        if tick > 0 && tick % 20 == 0 {
+            sim.probe_health(now);
+        }
         let settled = sim.manager.settled(&exists);
         if tracker.observe(now, settled) == Progress::JustReached {
             outcome.running_after = Some(elapsed);
@@ -214,12 +313,97 @@ fn all_optional_daemons_failing_together_never_reset_the_board() {
 /// The management API is how the router is repaired. Without it the boot has failed: the
 /// watchdog resets the board, and the boot counter turns the third such boot into failsafe.
 #[test]
-fn a_boot_without_the_management_api_is_reset_at_the_deadline() {
+fn a_boot_without_the_management_api_is_reset() {
     assert_eq!(
         boot(&[("owr-api", Program::CannotStart)]),
         Outcome {
             running_after: None,
-            reset_after: Some(120),
+            reset_after: Some(123),
+            failed: vec!["owr-api".to_owned()],
+        }
+    );
+}
+
+/// Being started is not enough: an API that ends before it listens was never there.
+#[test]
+fn a_management_api_that_crashes_before_it_listens_fails_the_boot() {
+    assert_eq!(
+        boot(&[("owr-api", CRASHES)]),
+        Outcome {
+            running_after: None,
+            reset_after: Some(125),
+            failed: vec!["owr-api".to_owned()],
+        }
+    );
+}
+
+/// An API that stays up without ever listening is restarted, and the boot is overdue at the
+/// deadline.
+#[test]
+fn a_management_api_that_never_listens_fails_the_boot() {
+    let outcome = boot(&[("owr-api", Program::Hangs)]);
+    assert_eq!(outcome.running_after, None);
+    assert_eq!(outcome.reset_after, Some(240));
+}
+
+/// The API listens on the LAN address. When `owr-apply` never gets as far as giving the LAN
+/// one, nobody can reach the router to repair it: that boot has failed too.
+#[test]
+fn a_boot_that_never_gives_the_lan_its_address_is_reset() {
+    let failing_apply = Program::Exits(Duration::from_secs(5), 1);
+    assert_eq!(
+        boot_with(None, &[("owr-apply", failing_apply)]),
+        Outcome {
+            running_after: None,
+            reset_after: Some(126),
+            failed: vec!["owr-api".to_owned()],
+        }
+    );
+}
+
+/// Loading the kernel modules and applying the config may each take their whole time limit
+/// (60 s and 120 s). A boot that slow is still a boot: nothing resets it.
+#[test]
+fn steps_that_run_into_their_time_limits_never_reset_the_board() {
+    assert_eq!(
+        boot(&[
+            ("kmodloader", Program::Hangs),
+            ("owr-apply", Program::Hangs)
+        ]),
+        Outcome {
+            running_after: Some(180),
+            reset_after: None,
+            failed: vec![],
+        }
+    );
+}
+
+/// The API starts before the LAN has its address and tries again with growing pauses. It must
+/// not give up before `owr-apply` has used its whole time limit.
+#[test]
+fn a_lan_address_that_comes_just_before_the_time_limit_is_still_found() {
+    let lan_after = Some(Duration::from_millis(APPLY_TIMEOUT_MS - 1000));
+    let slow_apply = Program::Exits(Duration::from_millis(APPLY_TIMEOUT_MS - 500), 0);
+    assert_eq!(
+        boot_with(lan_after, &[("owr-apply", slow_apply)]),
+        Outcome {
+            running_after: Some(128),
+            reset_after: None,
+            failed: vec![],
+        }
+    );
+}
+
+/// What "running" does not cover: an API that listened and fails later. By then the boot
+/// counter is back at 0, so a reset would repeat for ever; the failure is logged and shown.
+#[test]
+fn a_management_api_that_fails_after_it_listened_does_not_reset_the_board() {
+    let listens_briefly = Program::ListensThenExits(Duration::from_secs(3), 1);
+    assert_eq!(
+        boot(&[("owr-api", listens_briefly)]),
+        Outcome {
+            running_after: RUNNING,
+            reset_after: None,
             failed: vec!["owr-api".to_owned()],
         }
     );

@@ -25,7 +25,8 @@ touching a router.
   takes the data partition over on the first boot from flash (formats it unless it holds the
   expected filesystem, empties it when it holds no FerriteWRT settings) where it used to refuse
   or to reuse what other firmware left; a daemon that cannot be started (hostapd, dnsmasq,
-  pppd, `owr-netd`, dropbear) no longer makes the watchdog reset the board.
+  pppd, `owr-netd`, dropbear) no longer makes the watchdog reset the board; a boot counts as
+  running only once the management API listens, and is overdue after 240 s instead of 120 s.
 - **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
   checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
   fails is fixed and shipped as the next `-rc.N`.
@@ -74,10 +75,19 @@ a failing test fails the script).
   whose files cannot be removed still means failsafe at every boot (`owr-init` README).
 - Boot health (which services the boot waits for, when the watchdog stops being petted) is
   verified by a simulation of whole boots on the real service set and state machines
-  (`crates/owr-init/tests/boot_health.rs`), not on a router. Known gaps it shows: `owr-api`
-  has no health check, so a boot counts as running as soon as it was started, even when it
-  crashes afterwards; and `owr-apply boot` may run for 120 s, the same time after which the
-  boot is overdue.
+  (`crates/owr-init/tests/boot_health.rs`), not on a router. The simulation assumes what the
+  code says about `owr-api`: it listens on the LAN address, which exists once `owr-apply boot`
+  has configured the network, and exits with an error when started before that. So on every
+  boot `owr-api` is expected to fail a few times (restart pauses 0.5 s, 1 s, 2 s, ...) before
+  it listens, and its `failures` count in the status to stay above 0 afterwards (a failure
+  within 5 minutes of the first one adds to it: after a boot in which the LAN got its address
+  late, up to 9 are counted, and one more leaves the API `failed` until it is restarted
+  from the console or the router is rebooted); neither has been watched on a router, and neither has how long `owr-api` needs from its start until it
+  listens (it gets 30 s before failed health probes count). Limits: a boot counts as running
+  once the API listens, so one that listens and fails later (at the first request, say) is not
+  answered with a reset or failsafe; and when `owr-apply boot` fails before its network step,
+  the LAN has no address, the API cannot listen, and after 3 such boots the router is in
+  failsafe (console only) instead of running without a way to manage it.
 - hostapd.conf has not been checked with a real hostapd (it has no dry-run mode). The nft
   rulesets load in CI, but with Ubuntu's older nft 1.0.x rather than the router's 1.1.7,
   and without `flags offload` (hardware flowtable offload needs the MT7986).
@@ -138,6 +148,9 @@ Procedure details (U-Boot variables, addresses) are in [BUILD.md](BUILD.md).
    gets a global address and the router as default gateway, and `ping -6` out works. The
    journal of `owr-netd` names the first thing that is missing (no Advertise, no
    advertisement from the ISP, a refused address).
+   On builds after v0.3.0-rc.2, `owr status` shows `owr-api` as healthy once it listens. Note
+   its `restarts` and `failures` (starts before the LAN had its address) and, from the
+   journal, the time from `boot reached running`: these are assumed, not yet seen.
    From v0.3.0 dnsmasq and hostapd (and pppd on a PPPoE WAN) run confined
    (`owr-init --sandbox`). If one of
    them keeps restarting, its journal (`owr` UI logs, or the console) names the refused

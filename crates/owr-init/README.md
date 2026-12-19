@@ -35,8 +35,12 @@ on EIO): use `linux::console_log`; clippy denies `print_stderr`/`print_stdout`.
    never blocking) -> dnsmasq, `owr-netd` (`owr-apply netd`: WAN DHCP client, IPv6 router
    advertisements), `pppoe-wan` (pppd, only while `/run/ferritewrt/pppoe-wan.conf` exists),
    hostapd per radio (`dropbear -F -R` if
-   `/etc/ferritewrt/ssh.enabled` exists). `owr-api` depends on `kmodloader` only, so the management
-   UI is reachable even when apply fails. Services whose rendered config is missing are skipped.
+   `/etc/ferritewrt/ssh.enabled` exists). `owr-api` depends on `kmodloader` only, so an apply that
+   fails or hangs does not hold the management UI back. The UI listens on the LAN address, though,
+   which `owr-apply boot` sets in its network step: started before that, `owr-api` exits and is
+   restarted with growing pauses (0.5 s to 30 s) until the address exists. When apply never gets
+   that far, `owr-api` ends up `failed` and the boot has failed (see Failsafe). Services whose
+   rendered config is missing are skipped.
 
 Booted from an initramfs (`/` in `/proc/self/mountinfo` is tmpfs, ramfs or rootfs, or cannot be
 determined): the data partition is never touched (no probe, mkfs, overlay or pivot); init runs on
@@ -47,9 +51,14 @@ appends `root=PARTLABEL=rootfs` to the initramfs boot too.
 Entered (first match) when: the reset button is pressed within 2 s of the `gpio-keys` device being
 opened (LED fast-blinks as prompt; a key already held at power-on is not detectable without an
 ioctl); cmdline has `owr.failsafe=1`; `/etc/ferritewrt/failsafe` exists (one-shot, consumed); 3
-consecutive boots did not reach "running" within 120 s (`/etc/ferritewrt/bootcount`, reset to 0 once
+consecutive boots did not reach "running" within 240 s (`/etc/ferritewrt/bootcount`, reset to 0 once
 running); or the data partition failed. A boot is running when every service that is not
-`optional` is up: `kmodloader` and `owr-apply boot` have finished and `owr-api` was started. Failsafe skips the persistent overlay (tmpfs upper layer;
+`optional` is up: `kmodloader` and `owr-apply boot` have finished and `owr-api` listens. "Listens"
+is the API's health check: `/run/ferritewrt/owr-api.pid`, which `owr-api` writes once its TLS files
+load and its address is bound, names a live process. Having been started is not enough. The 240 s are more than the
+time limits of the two steps together (60 s + 120 s; a test holds them together), so a slow
+boot is not taken for a failed one. An API that listened and fails later does not undo
+"running". Failsafe skips the persistent overlay (tmpfs upper layer;
 config untouched) and runs only `kmodloader` plus a console `/bin/sh` (also used if
 `/sbin/owr-apply` is missing). Console programs run under `setsid -c` (busybox `setsid` must be in
 the image) so Ctrl-C does not reach init; without it they share init's session.
@@ -60,7 +69,7 @@ an error in the journal during failsafe (the overlay there is a tmpfs) and witho
 Dedicated thread writes `\0` every 10 s. It stops (hardware reset) if the main loop is silent for
 90 s, or, **only while the boot has not yet reached running and a boot counter exists**
 (`watchdog::should_inhibit`), a service that is not `optional` is `failed` (10 failures within
-5 min) or the boot is overdue (120 s). That is the only case where the reset provably ends in
+5 min) or the boot is overdue (240 s). That is the only case where the reset provably ends in
 failsafe after 3 boots. Every daemon but `owr-api` is `optional` (dnsmasq, `owr-netd`, pppd,
 hostapd, dropbear): the router can be managed without it and a reset would not bring it back, so
 one that crashes or cannot be started never resets the board and never delays "running".
@@ -116,7 +125,11 @@ refused `mount` and a refused write outside the profile.
 
 ## Adding a service
 Add a `ServiceSpec` in `src/services.rs::build_services` (absolute `exec`, `restart`,
-`depends_on`, optional `condition_path_exists`, `health`) and a test next to the others. Set
+`depends_on`, optional `condition_path_exists`, `health`) and a test next to the others. A
+service with `health` is probed every 2 s while it runs: nothing that depends on it starts
+before the first good probe, and 3 failed probes in a row restart it (counted as a failure).
+Failed probes do not count during the first 30 s after a start, as long as no probe has
+succeeded yet: the service is still starting. Set
 `optional` unless the router cannot be managed without the service (`services::daemon` sets it):
 the boot waits for every other service, and the watchdog resets the board when one fails. A
 service that parses untrusted input gets a profile in `src/sandbox.rs`.

@@ -91,6 +91,20 @@ All notable changes to FerriteWRT are recorded here. The format follows
   Added). `p256` is now a test-only dependency of `owr-api`.
 
 ### Fixed
+- A boot counts as running only once the management API listens (`owr-init`, `owr-api`).
+  Before, it counted as soon as `owr-api` had been started: an API that crashed before it
+  listened, never listened, or could not get its address because `owr-apply boot` had failed
+  before its network step still made the boot "running", which reset the boot counter, so
+  the router never reached failsafe and could not be managed. `owr-api` now writes
+  `/run/ferritewrt/owr-api.pid` once its TLS files load and its address is bound, and `owr-init` uses that file as the
+  API's health check. Such a boot is now reset by the watchdog, and the third one is a
+  failsafe boot. A service with a health check gets 30 s after its start before failed probes
+  count (a slow start is not a failure).
+- A slow boot is no longer taken for a failed one (`owr-init`). The boot was overdue after
+  120 s, but loading the kernel modules and `owr-apply boot` may take 60 s and 120 s before
+  they are stopped: a boot in which they used that time had the watchdog stopped although
+  nothing had failed. The boot is now overdue after 240 s, and a test keeps that longer than
+  the time limits of the steps the boot waits for.
 - A daemon that could not be started no longer resets the router (`owr-init`). The boot
   counted as running only when every service was up, so one that could never be started
   (its program missing with the sandbox off, or the system out of memory or processes) kept

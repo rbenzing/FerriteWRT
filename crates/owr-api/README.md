@@ -121,12 +121,15 @@ owr-api [--bind ADDR] [--tls-dir D] [--run-dir D] [--init-sock P] [--nft P] [--b
 
 Defaults come from `owr_common::paths`: board `/etc/ferritewrt/board.toml`, config `/etc/ferritewrt/config.toml`,
 run dir `/run/ferritewrt` (init socket `<run>/init.sock`, leases `<run>/dhcp.leases`, hostapd sockets
-`<run>/hostapd`, firmware uploads `<run>/upgrade-upload`, emptied at start), release key
+`<run>/hostapd`, firmware uploads `<run>/upgrade-upload`, emptied at start, pid file `<run>/owr-api.pid`), release key
 `/usr/share/ferritewrt/release.pub`, TLS dir `/etc/ferritewrt/tls`, audit log `/etc/ferritewrt/audit.log`, nft `/usr/sbin/nft`.
 Startup: load the board; load the config (writes the board defaults if there is none, like `owr-apply boot`);
 `bind` defaults to `network.lan.ipv4` host address on `services.api.port` (443), or `0.0.0.0:443` with a warning
 when the config is unusable; the certificate is created in `--tls-dir` with the LAN address and the hostname as
 extra SANs and its SHA-256 fingerprint is printed; the session TTL is `services.api.session_ttl`.
+Once the TLS files load and the address is bound, the process id is written to `<run>/owr-api.pid`: `owr-init` reads it as the API's
+health check, and a boot counts as running only then. The LAN address exists once `owr-apply boot` has configured
+the network; started before that, the bind fails, `owr-api` exits with an error and `owr-init` starts it again.
 
 `RealBackend::new(RealConfig { board_path, config_path, run_dir, init_sock, nft_bin, leases_file,
 hostapd_ctrl_dir, release_key })` implements `SystemBackend`:
