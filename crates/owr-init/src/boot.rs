@@ -29,8 +29,11 @@ use crate::mounts::{BootMode, DATA_MOUNT};
 pub const BUTTON_WINDOW_MS: u64 = 2000;
 /// Consecutive failed boots that trigger failsafe on the next boot.
 pub const MAX_FAILED_BOOTS: u32 = 3;
-/// A boot must reach "running" within this time or it counts as failed.
-pub const RUNNING_DEADLINE: Duration = Duration::from_secs(120);
+/// A boot must reach "running" within this time or it counts as failed. Longer than the time
+/// limits of the steps the boot waits for (kernel modules 60 s, `owr-apply boot` 120 s) taken
+/// together, so a slow boot is never taken for a failed one; a test in
+/// [`crate::services`] holds the two together.
+pub const RUNNING_DEADLINE: Duration = Duration::from_secs(240);
 /// Kernel command line switch that forces failsafe.
 pub const CMDLINE_FLAG: &str = "owr.failsafe=1";
 /// Marker file (inside the persistent config dir) that forces failsafe on the next boot.
@@ -620,13 +623,11 @@ mod tests {
         let t0 = Instant::now();
         let mut t = BootTracker::new(t0);
         assert!(!t.overdue() && !t.reached());
-        assert_eq!(
-            t.observe(t0 + Duration::from_secs(121), false),
-            Progress::Overdue
-        );
+        let late = t0 + RUNNING_DEADLINE + Duration::from_secs(1);
+        assert_eq!(t.observe(late, false), Progress::Overdue);
         assert!(t.overdue() && !t.reached());
         assert_eq!(
-            t.observe(t0 + Duration::from_secs(150), true),
+            t.observe(late + Duration::from_secs(30), true),
             Progress::JustReached
         );
         assert!(t.reached());
@@ -705,20 +706,15 @@ mod tests {
             t.observe(t0 + Duration::from_secs(5), false),
             Progress::Booting
         );
+        assert_eq!(t.observe(t0 + RUNNING_DEADLINE, false), Progress::Booting);
+        let late = t0 + RUNNING_DEADLINE + Duration::from_secs(1);
+        assert_eq!(t.observe(late, false), Progress::Overdue);
         assert_eq!(
-            t.observe(t0 + Duration::from_secs(120), false),
-            Progress::Booting
-        );
-        assert_eq!(
-            t.observe(t0 + Duration::from_secs(121), false),
-            Progress::Overdue
-        );
-        assert_eq!(
-            t.observe(t0 + Duration::from_secs(130), true),
+            t.observe(late + Duration::from_secs(9), true),
             Progress::JustReached
         );
         assert_eq!(
-            t.observe(t0 + Duration::from_secs(131), false),
+            t.observe(late + Duration::from_secs(10), false),
             Progress::Running,
             "latched"
         );

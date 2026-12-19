@@ -4,11 +4,11 @@
 //! `ssh.enabled` exist, which radios does the board have) and gets a list of
 //! [`ServiceSpec`]s back. Binaries need not exist on the host running the tests.
 
-use owr_common::paths::{CONFIG_DIR, PPPOE_CONF, RUN_DIR};
+use owr_common::paths::{API_PID, CONFIG_DIR, PPPOE_CONF, RUN_DIR};
 use serde::Deserialize;
 
 use crate::sandbox::profile_for;
-use crate::service::{RestartPolicy, ServiceSpec};
+use crate::service::{HealthCheck, RestartPolicy, ServiceSpec};
 
 /// Environment given to every child: only `PATH`, everything else is cleared.
 pub const CHILD_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
@@ -121,10 +121,12 @@ pub fn build_services(ctx: &ServiceContext) -> Vec<ServiceSpec> {
     dnsmasq.condition_path_exists = Some(dnsmasq_conf.into());
 
     // The management UI is how a broken config gets fixed: it needs the drivers (network
-    // devices), not the applied config. It is the one daemon the boot fails without.
+    // devices), not the applied config. It is the one daemon the boot fails without, and it
+    // counts as up once it listens (it writes its pid file then), not once it was started.
     let mut api = daemon("owr-api", &[API_BIN]);
     api.depends_on = vec!["kmodloader".to_owned()];
     api.optional = false;
+    api.health = Some(HealthCheck::PidFile(format!("{RUN_DIR}/{API_PID}").into()));
 
     // pppd for a PPPoE WAN: owr-apply writes its options only when the WAN is PPPoE.
     let pppoe_conf = format!("{RUN_DIR}/{PPPOE_CONF}");
@@ -360,6 +362,66 @@ mod tests {
         assert!(
             d.exec
                 .contains(&"--conf-file=/run/ferritewrt/dnsmasq.conf".to_owned())
+        );
+    }
+
+    /// "Running" means the router can be managed: the boot waits until the API says that it
+    /// listens (the pid file it writes then), not merely until it was started.
+    #[test]
+    fn the_boot_waits_until_the_management_api_listens() {
+        let specs = build_services(&ctx());
+        let checked: Vec<(&str, &HealthCheck)> = specs
+            .iter()
+            .filter_map(|s| s.health.as_ref().map(|h| (s.name.as_str(), h)))
+            .collect();
+        assert_eq!(
+            checked,
+            [(
+                "owr-api",
+                &HealthCheck::PidFile("/run/ferritewrt/owr-api.pid".into())
+            )]
+        );
+    }
+
+    /// `owr-api` is started before the LAN has its address and is started again after each
+    /// failure. It must not be given up on (the 10th failure) while `owr-apply boot`, started
+    /// together with it, may still give the LAN its address.
+    #[test]
+    fn the_management_api_is_retried_for_as_long_as_apply_may_run() {
+        use crate::service::FAILURE_LIMIT;
+        use std::time::Duration;
+
+        let specs = build_services(&ctx());
+        let api = specs.iter().find(|s| s.name == "owr-api").unwrap();
+        let apply = specs.iter().find(|s| s.name == "owr-apply").unwrap();
+        assert_eq!(api.depends_on, apply.depends_on, "started together");
+        let pauses: Duration = (1..FAILURE_LIMIT).map(|n| api.backoff.delay(n)).sum();
+        assert!(
+            pauses >= Duration::from_millis(APPLY_TIMEOUT_MS),
+            "{pauses:?}"
+        );
+    }
+
+    /// Every step the boot waits for has a time limit, and the boot is overdue only after
+    /// all of them had their whole time and the API had its time to start listening.
+    #[test]
+    fn the_boot_deadline_leaves_room_for_every_step_with_a_time_limit() {
+        use crate::boot::RUNNING_DEADLINE;
+        use crate::service::HEALTH_START_GRACE;
+        use std::time::Duration;
+
+        let specs = build_services(&ctx());
+        let steps: Vec<&ServiceSpec> = specs.iter().filter(|s| s.oneshot).collect();
+        let step_names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(step_names, ["kmodloader", "owr-apply"]);
+        let longest_ms: u64 = steps
+            .iter()
+            .map(|s| s.timeout_ms.unwrap().saturating_add(s.stop_timeout_ms))
+            .sum();
+        let needed = Duration::from_millis(longest_ms).saturating_add(HEALTH_START_GRACE);
+        assert!(
+            RUNNING_DEADLINE >= needed,
+            "{RUNNING_DEADLINE:?} < {needed:?}"
         );
     }
 

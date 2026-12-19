@@ -18,6 +18,9 @@ pub const PPPOE_CONF: &str = "pppoe-wan.conf";
 /// The ISP's DNS servers as pppd writes them, inside [`RUN_DIR`]. pppd's path is fixed at
 /// `/etc/ppp/resolv.conf`; the image build makes that a symlink to this file.
 pub const PPP_RESOLV: &str = "resolv.conf.ppp";
+/// The management API's pid file, inside [`RUN_DIR`]. owr-api writes it once it listens;
+/// owr-init reads it as the API's health check, and a boot counts as running only then.
+pub const API_PID: &str = "owr-api.pid";
 /// Persistent TLS material for the management API.
 pub const TLS_DIR: &str = "/etc/ferritewrt/tls";
 /// File name of the management API's PEM private key, inside [`TLS_DIR`].

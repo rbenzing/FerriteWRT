@@ -33,6 +33,9 @@ pub const FAILURE_LIMIT: u32 = 10;
 pub const FAILURE_WINDOW: Duration = Duration::from_secs(300);
 /// Consecutive failed health probes after which a running service is restarted.
 pub const HEALTH_FAIL_LIMIT: u32 = 3;
+/// How long a service may take from its start to its first successful health probe. Until
+/// then a failed probe says "not ready yet", not "broken", and does not count.
+pub const HEALTH_START_GRACE: Duration = Duration::from_secs(30);
 
 /// When a service is restarted after it exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -669,9 +672,14 @@ impl Supervisor {
     }
 
     fn health_failed(&mut self, now: Instant, out: &mut Vec<Command>) {
-        let State::Running { pid, .. } = self.state else {
+        let State::Running { pid, since } = self.state else {
             return;
         };
+        // Neither healthy nor counted as failing: no probe has succeeded since the start.
+        let starting = !self.healthy && self.health_fails == 0;
+        if starting && now.saturating_duration_since(since) < HEALTH_START_GRACE {
+            return;
+        }
         self.healthy = false;
         self.health_fails = self.health_fails.saturating_add(1);
         if self.health_fails >= HEALTH_FAIL_LIMIT {
@@ -1294,6 +1302,32 @@ mod tests {
             t0,
         );
         assert!(matches!(s.state(), State::Backoff { attempts: 1, .. }));
+    }
+
+    #[test]
+    fn a_service_that_is_not_healthy_yet_gets_time_to_start() {
+        let t0 = Instant::now();
+        let mut spec = ServiceSpec::new("api", &["/bin/api"]);
+        spec.restart = RestartPolicy::Always;
+        spec.health = Some(HealthCheck::TcpPort(443));
+        let mut s = Supervisor::new(spec);
+        up(&mut s, 4, t0);
+        // Still starting: failed probes are no reason to restart it.
+        for n in 1..=10 {
+            let cmds = s.on_event(Event::HealthFail, t0 + secs(2 * n));
+            assert_eq!(cmds, Vec::new(), "probe {n}");
+        }
+        assert!(matches!(s.state(), State::Running { .. }));
+        assert!(!s.is_ready(), "but nothing may count on it either");
+        // It had its time: from now on it is restarted like any unhealthy service.
+        let late = t0 + HEALTH_START_GRACE;
+        s.on_event(Event::HealthFail, late);
+        s.on_event(Event::HealthFail, late);
+        let cmds = s.on_event(Event::HealthFail, late);
+        assert!(cmds.contains(&Command::Kill {
+            pid: 4,
+            signal: Signal::Term
+        }));
     }
 
     #[test]

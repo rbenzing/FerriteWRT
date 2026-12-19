@@ -12,7 +12,8 @@ use std::time::Duration;
 use clap::Parser;
 use owr_api::mock::MockBackend;
 use owr_api::tls::{self, CERT_FILE, KEY_FILE};
-use owr_api::{ServerConfig, TlsConfig, serve};
+use owr_api::{ServeError, ServerConfig, TlsConfig, serve_on};
+use tokio::net::TcpListener;
 
 const DEV_BIND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
 const SESSION_TTL: Duration = Duration::from_mins(30);
@@ -110,9 +111,35 @@ fn tls_config(dir: &Path, sans: &[String]) -> Result<TlsConfig, String> {
     })
 }
 
-async fn run_server(config: ServerConfig) -> Result<(), String> {
+/// Bind the listen address. With `pid_file` (production), write this process's id there once
+/// the TLS files load and the address is bound: owr-init's health check of the API, and what
+/// a boot waits for before it counts as running. A start that ends before this point leaves
+/// no such file.
+async fn listen(
+    bind: SocketAddr,
+    tls: Option<&TlsConfig>,
+    pid_file: Option<&Path>,
+) -> Result<TcpListener, String> {
+    if let Some(tls) = tls {
+        // `serve_on` loads them again; checked here so that only a process that can serve
+        // says that it listens.
+        tls::load_server_config_from(&tls.cert_path, &tls.key_path).map_err(|e| e.to_string())?;
+    }
+    let listener = TcpListener::bind(bind)
+        .await
+        .map_err(|source| ServeError::Bind { addr: bind, source }.to_string())?;
+    if let Some(path) = pid_file {
+        let pid = format!("{}\n", std::process::id());
+        owr_common::atomic_write(path, pid.as_bytes(), 0o644)
+            .map_err(|e| format!("writing {}: {e}", path.display()))?;
+    }
+    Ok(listener)
+}
+
+async fn run_server(config: ServerConfig, pid_file: Option<&Path>) -> Result<(), String> {
+    let listener = listen(config.bind, config.tls.as_ref(), pid_file).await?;
     tokio::select! {
-        result = serve(config) => result.map_err(|e| e.to_string()),
+        result = serve_on(listener, config) => result.map_err(|e| e.to_string()),
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
@@ -131,7 +158,7 @@ async fn run_dev(args: Args) -> Result<(), String> {
         if tls.is_some() { "https" } else { "http" },
         audit_log_path.display()
     );
-    run_server(ServerConfig {
+    let config = ServerConfig {
         bind,
         tls,
         session_ttl: SESSION_TTL,
@@ -140,14 +167,14 @@ async fn run_dev(args: Args) -> Result<(), String> {
         ui_dir: args.ui_dir,
         audit_log_path,
         upload_dir,
-    })
-    .await
+    };
+    run_server(config, None).await
 }
 
 #[cfg(target_os = "linux")]
 async fn run_production(args: Args) -> Result<(), String> {
     use owr_api::real::{RealBackend, RealConfig};
-    use owr_common::paths::{AUDIT_LOG, TLS_DIR};
+    use owr_common::paths::{API_PID, AUDIT_LOG, TLS_DIR};
 
     let mut real = args
         .run_dir
@@ -166,6 +193,7 @@ async fn run_production(args: Args) -> Result<(), String> {
     }
     // Uploads live in RAM (tmpfs): drop whatever a previous run of the API left behind.
     let upload_dir = real.run_dir.join(UPLOAD_DIR);
+    let pid_file = real.run_dir.join(API_PID);
     if let Err(e) = std::fs::remove_dir_all(&upload_dir)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -196,7 +224,7 @@ async fn run_production(args: Args) -> Result<(), String> {
         .collect();
     let tls = tls_config(&tls_dir, &sans)?;
     eprintln!("owr-api: listening on https://{bind}/");
-    run_server(ServerConfig {
+    let config = ServerConfig {
         bind,
         tls: Some(tls),
         session_ttl,
@@ -205,8 +233,8 @@ async fn run_production(args: Args) -> Result<(), String> {
         ui_dir: args.ui_dir,
         audit_log_path: PathBuf::from(AUDIT_LOG),
         upload_dir,
-    })
-    .await
+    };
+    run_server(config, Some(&pid_file)).await
 }
 
 #[cfg(test)]
@@ -226,6 +254,43 @@ mod tests {
         .unwrap();
         assert!(a.dev && a.bind.is_some() && a.ui_dir.is_some());
         assert!(Args::try_parse_from(["owr-api", "--bogus"]).is_err());
+    }
+
+    /// The pid file is what owr-init takes for "the API listens": it must name this process,
+    /// in the form init reads (a decimal number), and exist only once the address is bound.
+    #[tokio::test]
+    async fn the_pid_file_is_written_once_the_address_is_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("owr-api.pid");
+        let listener = listen("127.0.0.1:0".parse().unwrap(), None, Some(&pid_file))
+            .await
+            .unwrap();
+        let written = std::fs::read_to_string(&pid_file).unwrap();
+        assert_eq!(written.trim().parse::<u32>().unwrap(), std::process::id());
+
+        // The address is taken now: a second start fails, and leaves no pid file behind.
+        let taken = listener.local_addr().unwrap();
+        let second = dir.path().join("second.pid");
+        let err = listen(taken, None, Some(&second)).await.unwrap_err();
+        assert!(err.starts_with("binding "), "{err}");
+        assert!(!second.exists());
+    }
+
+    /// An API that cannot serve must not say that it listens: with TLS files that do not
+    /// load, the start ends without a pid file.
+    #[tokio::test]
+    async fn no_pid_file_without_usable_tls_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let tls = TlsConfig {
+            cert_path: dir.path().join(CERT_FILE),
+            key_path: dir.path().join(KEY_FILE),
+        };
+        std::fs::write(&tls.cert_path, "not a certificate").unwrap();
+        std::fs::write(&tls.key_path, "not a key").unwrap();
+        let pid_file = dir.path().join("owr-api.pid");
+        let started = listen("127.0.0.1:0".parse().unwrap(), Some(&tls), Some(&pid_file)).await;
+        assert!(started.is_err());
+        assert!(!pid_file.exists());
     }
 
     #[test]
