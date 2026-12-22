@@ -1,9 +1,9 @@
 //! Wi-Fi domain model. Secrets are held in [`Zeroizing`] strings and never `Debug`-printed.
 
 use std::fmt;
-use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+pub use owr_common::mac::{MacAddr, MacParseError};
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// Frequency band of a radio.
@@ -66,69 +66,6 @@ pub struct Quirks {
     /// mt76 (mt7915/mt7986) radio: advertise the full beamforming capability set
     /// (MU-MIMO beamformer, 4-antenna sounding). Other drivers get a conservative set.
     pub mt76: bool,
-}
-
-/// A 48-bit MAC address, text form `aa:bb:cc:dd:ee:ff`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MacAddr(pub [u8; 6]);
-
-/// Error parsing a [`MacAddr`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid MAC address {0:?}: expected aa:bb:cc:dd:ee:ff")]
-pub struct MacParseError(String);
-
-impl MacAddr {
-    /// Group (multicast/broadcast) bit set: not usable as a BSSID.
-    pub fn is_multicast(self) -> bool {
-        self.0.first().is_some_and(|b| b & 1 != 0)
-    }
-}
-
-impl fmt::Display for MacAddr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, byte) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str(":")?;
-            }
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl FromStr for MacAddr {
-    type Err = MacParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let err = || MacParseError(s.to_owned());
-        let mut out = [0u8; 6];
-        let mut parts = s.split(':');
-        for slot in &mut out {
-            let part = parts.next().ok_or_else(err)?;
-            // from_str_radix would accept a leading '+', so check digits explicitly.
-            if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(err());
-            }
-            *slot = u8::from_str_radix(part, 16).map_err(|_| err())?;
-        }
-        if parts.next().is_some() {
-            return Err(err());
-        }
-        Ok(Self(out))
-    }
-}
-
-impl Serialize for MacAddr {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for MacAddr {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        s.parse().map_err(serde::de::Error::custom)
-    }
 }
 
 /// Authentication mode of one BSS.
@@ -212,30 +149,6 @@ impl RadioPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mac_round_trip() {
-        let mac: MacAddr = "AA:bb:0c:dd:ee:0F".parse().unwrap();
-        assert_eq!(mac, MacAddr([0xaa, 0xbb, 0x0c, 0xdd, 0xee, 0x0f]));
-        assert_eq!(mac.to_string(), "aa:bb:0c:dd:ee:0f");
-        assert_eq!(mac.to_string().parse::<MacAddr>().unwrap(), mac);
-    }
-
-    #[test]
-    fn mac_rejects_malformed() {
-        for bad in [
-            "",
-            "aa:bb:cc:dd:ee",
-            "aa:bb:cc:dd:ee:ff:00",
-            "aa-bb-cc-dd-ee-ff",
-            "aa:bb:cc:dd:ee:fg",
-            "+a:bb:cc:dd:ee:ff",
-            "a:bb:cc:dd:ee:ff",
-            "aaa:bb:cc:dd:ee:ff",
-        ] {
-            assert!(bad.parse::<MacAddr>().is_err(), "{bad:?} should fail");
-        }
-    }
 
     #[test]
     fn mac_serde_as_string() {

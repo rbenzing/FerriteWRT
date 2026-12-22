@@ -2,7 +2,7 @@
 //! tracker.
 //!
 //! Failsafe is entered when, in priority order:
-//! 1. the reset button is pressed during the first [`BUTTON_WINDOW_MS`] after the input device
+//! 1. the reset button is pressed during the first [`BUTTON_WINDOW`] after the input device
 //!    was opened, see [`ButtonWindow`] (the LED fast-blinks as the prompt, like `OpenWrt`),
 //! 2. the kernel command line contains `owr.failsafe=1`,
 //! 3. the marker file `/etc/ferritewrt/failsafe` exists (consumed on use),
@@ -26,7 +26,7 @@ use owr_common::paths::CONFIG_DIR;
 use crate::mounts::{BootMode, DATA_MOUNT};
 
 /// How long after init starts a button press forces failsafe.
-pub const BUTTON_WINDOW_MS: u64 = 2000;
+pub const BUTTON_WINDOW: Duration = Duration::from_secs(2);
 /// Consecutive failed boots that trigger failsafe on the next boot.
 pub const MAX_FAILED_BOOTS: u32 = 3;
 /// A boot must reach "running" within this time or it counts as failed. Longer than the time
@@ -110,9 +110,9 @@ pub fn cmdline_requests_failsafe(cmdline: &str) -> bool {
     cmdline.split_whitespace().any(|w| w == CMDLINE_FLAG)
 }
 
-/// Is a press at `elapsed_ms` after the window opened inside the failsafe window?
-pub fn in_button_window(elapsed_ms: u64) -> bool {
-    elapsed_ms <= BUTTON_WINDOW_MS
+/// Is a press `elapsed` after the window opened inside the failsafe window?
+pub fn in_button_window(elapsed: Duration) -> bool {
+    elapsed <= BUTTON_WINDOW
 }
 
 /// The failsafe button window. It starts when the `gpio-keys` device is opened, not when init
@@ -130,8 +130,7 @@ impl ButtonWindow {
     }
 
     pub fn is_open(&self, now: Instant) -> bool {
-        let elapsed = now.saturating_duration_since(self.opened);
-        in_button_window(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        in_button_window(now.saturating_duration_since(self.opened))
     }
 }
 
@@ -597,9 +596,9 @@ mod tests {
 
     #[test]
     fn button_window_boundary() {
-        assert!(in_button_window(0));
-        assert!(in_button_window(2000));
-        assert!(!in_button_window(2001));
+        assert!(in_button_window(Duration::ZERO));
+        assert!(in_button_window(Duration::from_millis(2000)));
+        assert!(!in_button_window(Duration::from_millis(2001)));
     }
 
     #[test]

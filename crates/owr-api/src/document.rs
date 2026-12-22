@@ -3,6 +3,7 @@
 
 use owr_board::Board;
 use owr_config::{Config, Issue};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::dto::ValidationErrors;
@@ -10,7 +11,7 @@ use crate::dto::ValidationErrors;
 /// Deserialize a document into the typed model. serde messages can echo offending values
 /// (a passphrase in the wrong place, say), so only the parts outside backticks are kept.
 pub fn parse_doc(doc: &Value) -> Result<Config, ValidationErrors> {
-    serde_json::from_value(doc.clone()).map_err(|e| {
+    Config::deserialize(doc).map_err(|e| {
         let msg = e.to_string();
         let sanitized = msg.split('`').step_by(2).collect::<Vec<_>>().join("…");
         ValidationErrors::single(

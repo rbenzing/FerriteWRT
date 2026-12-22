@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use owr_init::boot::{BootTracker, Progress};
 use owr_init::manager::{Directive, Manager};
 use owr_init::service::{Command, Event, ExitStatus, Signal, State};
-use owr_init::services::{APPLY_TIMEOUT_MS, ServiceContext, build_services};
+use owr_init::services::{APPLY_TIMEOUT, ServiceContext, build_services};
 use owr_init::watchdog::{InhibitInputs, should_inhibit};
 
 /// What a program does when init starts it.
@@ -406,8 +406,8 @@ fn steps_that_run_into_their_time_limits_never_reset_the_board() {
 /// times here, far from the ten failures that are the end of a service.
 #[test]
 fn a_lan_address_that_comes_just_before_the_time_limit_is_still_found() {
-    let lan_after = Some(Duration::from_millis(APPLY_TIMEOUT_MS - 1000));
-    let slow_apply = Program::Exits(Duration::from_millis(APPLY_TIMEOUT_MS - 500), 0);
+    let lan_after = Some(APPLY_TIMEOUT.saturating_sub(Duration::from_secs(1)));
+    let slow_apply = Program::Exits(APPLY_TIMEOUT.saturating_sub(Duration::from_millis(500)), 0);
     let (outcome, api_starts) = simulate(lan_after, &[("owr-apply", slow_apply)]);
     assert_eq!(
         outcome,

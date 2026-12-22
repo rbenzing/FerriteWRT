@@ -4,6 +4,8 @@
 //! `ssh.enabled` exist, which radios does the board have) and gets a list of
 //! [`ServiceSpec`]s back. Binaries need not exist on the host running the tests.
 
+use std::time::Duration;
+
 use owr_common::paths::{API_PID, CONFIG_DIR, PPPOE_CONF, RUN_DIR};
 use serde::Deserialize;
 
@@ -25,7 +27,7 @@ pub const PPPOE_SERVICE: &str = "pppoe-wan";
 /// pppd from the image's ppp package, with the `pppoe.so` plugin.
 pub const PPPD_BIN: &str = "/usr/sbin/pppd";
 /// Longest `owr-apply boot` may run before it is terminated.
-pub const APPLY_TIMEOUT_MS: u64 = 120_000;
+pub const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
 /// Kernel module loader, executed directly (no shell).
 pub const KMODLOADER_BIN: &str = "/sbin/kmodloader";
 /// busybox `setsid`: gives a console program its own session and controlling terminal. std has
@@ -71,7 +73,7 @@ pub struct ServiceContext {
 pub fn kmodloader() -> ServiceSpec {
     let mut s = ServiceSpec::new("kmodloader", &[KMODLOADER_BIN]);
     s.oneshot = true;
-    s.timeout_ms = Some(60_000);
+    s.timeout = Some(Duration::from_secs(60));
     s.ignore_failure = true;
     s
 }
@@ -105,7 +107,7 @@ pub fn build_services(ctx: &ServiceContext) -> Vec<ServiceSpec> {
     let mut apply = ServiceSpec::new("owr-apply", &[APPLY_BIN, "boot"]);
     apply.oneshot = true;
     apply.restart = RestartPolicy::OnFailure;
-    apply.timeout_ms = Some(APPLY_TIMEOUT_MS);
+    apply.timeout = Some(APPLY_TIMEOUT);
     apply.ignore_failure = true;
     apply.depends_on = vec!["kmodloader".to_owned()];
 
@@ -305,12 +307,12 @@ mod tests {
         let kmod = &specs[0];
         assert!(kmod.oneshot && kmod.ignore_failure);
         assert_eq!(kmod.exec, ["/sbin/kmodloader"]);
-        assert_eq!(kmod.timeout_ms, Some(60_000));
+        assert_eq!(kmod.timeout, Some(Duration::from_secs(60)));
         let apply = &specs[1];
         assert_eq!(apply.depends_on, ["kmodloader"]);
         assert!(apply.oneshot);
         assert_eq!(apply.exec, ["/sbin/owr-apply", "boot"]);
-        assert_eq!(apply.timeout_ms, Some(120_000));
+        assert_eq!(apply.timeout, Some(Duration::from_secs(120)));
         assert!(apply.ignore_failure, "a failing apply must not block boot");
         let netd = specs.iter().find(|s| s.name == NETD_SERVICE).unwrap();
         assert_eq!(netd.exec, ["/sbin/owr-apply", "--log", "info", "netd"]);
@@ -389,17 +391,13 @@ mod tests {
     #[test]
     fn the_management_api_is_retried_for_as_long_as_apply_may_run() {
         use crate::service::FAILURE_LIMIT;
-        use std::time::Duration;
 
         let specs = build_services(&ctx());
         let api = specs.iter().find(|s| s.name == "owr-api").unwrap();
         let apply = specs.iter().find(|s| s.name == "owr-apply").unwrap();
         assert_eq!(api.depends_on, apply.depends_on, "started together");
         let pauses: Duration = (1..FAILURE_LIMIT).map(|n| api.backoff.delay(n)).sum();
-        assert!(
-            pauses >= Duration::from_millis(APPLY_TIMEOUT_MS),
-            "{pauses:?}"
-        );
+        assert!(pauses >= APPLY_TIMEOUT, "{pauses:?}");
     }
 
     /// Every step the boot waits for has a time limit, and the boot is overdue only after
@@ -408,17 +406,16 @@ mod tests {
     fn the_boot_deadline_leaves_room_for_every_step_with_a_time_limit() {
         use crate::boot::RUNNING_DEADLINE;
         use crate::service::HEALTH_START_GRACE;
-        use std::time::Duration;
 
         let specs = build_services(&ctx());
         let steps: Vec<&ServiceSpec> = specs.iter().filter(|s| s.oneshot).collect();
         let step_names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(step_names, ["kmodloader", "owr-apply"]);
-        let longest_ms: u64 = steps
+        let longest: Duration = steps
             .iter()
-            .map(|s| s.timeout_ms.unwrap().saturating_add(s.stop_timeout_ms))
+            .map(|s| s.timeout.unwrap().saturating_add(s.stop_timeout))
             .sum();
-        let needed = Duration::from_millis(longest_ms).saturating_add(HEALTH_START_GRACE);
+        let needed = longest.saturating_add(HEALTH_START_GRACE);
         assert!(
             RUNNING_DEADLINE >= needed,
             "{RUNNING_DEADLINE:?} < {needed:?}"
@@ -475,7 +472,7 @@ mod tests {
     fn api_is_reachable_when_apply_fails_or_times_out() {
         use crate::service::{Event, ExitStatus, State};
         use std::path::Path;
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
 
         let t0 = Instant::now();
         let mut m = Manager::new(build_services(&ctx())).unwrap();
@@ -494,7 +491,7 @@ mod tests {
         assert!(!started(&ds, "dnsmasq"));
         // apply hangs: after its timeout it is terminated, then dependents proceed.
         m.deliver("owr-apply", Event::Spawned { pid: 2 }, t0);
-        let at = t0 + Duration::from_millis(APPLY_TIMEOUT_MS);
+        let at = t0 + APPLY_TIMEOUT;
         m.poll(at, &yes);
         assert!(matches!(
             m.get("owr-apply").unwrap().state(),

@@ -52,8 +52,41 @@ pub fn atomic_write(target: &Path, content: &[u8], mode: u32) -> Result<Outcome,
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| AtomicWriteError::NoParent(target.to_path_buf()))?;
 
-    let tmp_path = temp_sibling(target);
-    {
+    let (mut tmp, mut file) = TempFile::create(temp_sibling(target), mode).map_err(|source| {
+        AtomicWriteError::CreateTemp {
+            dir: dir.to_path_buf(),
+            source,
+        }
+    })?;
+    file.write_all(content)
+        .and_then(|()| file.sync_all())
+        .map_err(|source| AtomicWriteError::Write {
+            path: tmp.path.clone(),
+            source,
+        })?;
+    drop(file);
+    fs::rename(&tmp.path, target).map_err(|source| AtomicWriteError::Rename {
+        from: tmp.path.clone(),
+        to: target.to_path_buf(),
+        source,
+    })?;
+    tmp.renamed = true;
+    sync_dir(dir)?;
+    tracing::info!(path = %target.display(), bytes = content.len(), "atomic_write: written");
+    Ok(Outcome::Written)
+}
+
+/// The temporary sibling of the target. Dropping it removes the file unless it was renamed
+/// over the target, so no way out of [`atomic_write`] leaves one behind.
+struct TempFile {
+    path: PathBuf,
+    renamed: bool,
+}
+
+impl TempFile {
+    /// Create the file at `path`, which must not exist: a file somebody else made is neither
+    /// written to nor removed.
+    fn create(path: PathBuf, mode: u32) -> io::Result<(Self, File)> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -63,32 +96,23 @@ pub fn atomic_write(target: &Path, content: &[u8], mode: u32) -> Result<Outcome,
         }
         #[cfg(not(unix))]
         let _ = mode;
-        let mut file = opts
-            .open(&tmp_path)
-            .map_err(|source| AtomicWriteError::CreateTemp {
-                dir: dir.to_path_buf(),
-                source,
-            })?;
-        let write_result = file.write_all(content).and_then(|()| file.sync_all());
-        if let Err(source) = write_result {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(AtomicWriteError::Write {
-                path: tmp_path,
-                source,
-            });
+        let file = opts.open(&path)?;
+        Ok((
+            Self {
+                path,
+                renamed: false,
+            },
+            file,
+        ))
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = fs::remove_file(&self.path);
         }
     }
-    if let Err(source) = fs::rename(&tmp_path, target) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AtomicWriteError::Rename {
-            from: tmp_path,
-            to: target.to_path_buf(),
-            source,
-        });
-    }
-    sync_dir(dir)?;
-    tracing::info!(path = %target.display(), bytes = content.len(), "atomic_write: written");
-    Ok(Outcome::Written)
 }
 
 fn current_content_matches(target: &Path, content: &[u8]) -> bool {
@@ -167,11 +191,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("f");
         atomic_write(&target, b"x", 0o644).unwrap();
-        let names: Vec<_> = fs::read_dir(dir.path())
+        assert_eq!(names_in(dir.path()), vec![std::ffi::OsString::from("f")]);
+    }
+
+    fn names_in(dir: &Path) -> Vec<std::ffi::OsString> {
+        fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("f")]);
+            .collect()
+    }
+
+    /// A directory cannot be replaced by a file: the rename fails after the temporary file
+    /// was written, and the temporary file must not stay behind.
+    #[test]
+    fn a_failed_rename_leaves_no_temp_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("taken");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("inside"), b"x").unwrap();
+        let err = atomic_write(&target, b"new", 0o644);
+        assert!(
+            matches!(err, Err(AtomicWriteError::Rename { .. })),
+            "{err:?}"
+        );
+        assert_eq!(
+            names_in(dir.path()),
+            vec![std::ffi::OsString::from("taken")]
+        );
+        assert!(target.is_dir(), "the target is untouched");
+    }
+
+    /// The temporary file cannot be created in a directory that does not exist.
+    #[test]
+    fn a_missing_directory_is_reported_and_nothing_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = atomic_write(&dir.path().join("missing").join("f"), b"x", 0o644);
+        assert!(
+            matches!(err, Err(AtomicWriteError::CreateTemp { .. })),
+            "{err:?}"
+        );
+        assert_eq!(names_in(dir.path()), Vec::<std::ffi::OsString>::new());
     }
 
     #[test]

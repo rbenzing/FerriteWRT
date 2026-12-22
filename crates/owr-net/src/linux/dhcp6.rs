@@ -114,12 +114,9 @@ impl Dhcp6Client {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod tests {
-    use std::process::Command;
-
-    use rtnetlink::{LinkUnspec, LinkVeth};
-
     use super::*;
     use crate::dhcp6::{Message, duid_ll, iaid, test_reply};
+    use crate::linux::testnet::Veth;
 
     const CLIENT_LINK: &str = "owr-d60";
     const SERVER_LINK: &str = "owr-d61";
@@ -128,71 +125,14 @@ mod tests {
     const MSG_REQUEST: u8 = 3;
     const MSG_REPLY: u8 = 7;
 
-    /// Deletes the veth pair (both ends) when the test ends, also on failure.
-    struct Veth;
-    impl Drop for Veth {
-        fn drop(&mut self) {
-            let _ = Command::new("ip")
-                .args(["link", "del", CLIENT_LINK])
-                .status();
-        }
-    }
-
-    fn ip(args: &[&str]) -> bool {
-        Command::new("ip")
-            .args(args)
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-
-    fn conf(link: &str, key: &str, value: &str) {
-        std::fs::write(format!("/proc/sys/net/ipv6/conf/{link}/{key}"), value).unwrap();
-    }
-
-    fn has_link_local(link: &str) -> bool {
-        std::fs::read_to_string("/proc/net/if_inet6")
-            .unwrap_or_default()
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>())
-            .any(|f| {
-                f.len() == 6
-                    && f[5] == link
-                    && f[0].starts_with("fe80")
-                    && u8::from_str_radix(f[4], 16).is_ok_and(|flags| flags & 0x40 == 0)
-            })
-    }
-
     /// The client on one end of a veth pair, a server socket on the other: the real
     /// multicast Solicit reaches the server, the unicast Advertise and Reply reach the
     /// client's link-local address, and the delegated prefix comes out as a Bound event.
     #[tokio::test]
     async fn solicits_over_multicast_and_binds_the_delegated_prefix() {
-        if !rustix::process::geteuid().is_root() || !ip(&["link", "show", "lo"]) {
+        let Some(_veth) = Veth::pair(CLIENT_LINK, SERVER_LINK).await else {
             return;
-        }
-        let _ = ip(&["link", "del", CLIENT_LINK]);
-        let (conn, handle, _) = rtnetlink::new_connection().unwrap();
-        tokio::spawn(conn);
-        handle
-            .link()
-            .add(LinkVeth::new(CLIENT_LINK, SERVER_LINK).build())
-            .execute()
-            .await
-            .unwrap();
-        let _veth = Veth;
-        for link in [CLIENT_LINK, SERVER_LINK] {
-            conf(link, "accept_dad", "0");
-            conf(link, "router_solicitations", "0");
-            let up = LinkUnspec::new_with_name(link).up().build();
-            handle.link().set(up).execute().await.unwrap();
-        }
-        for _ in 0..100 {
-            if has_link_local(CLIENT_LINK) && has_link_local(SERVER_LINK) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(has_link_local(CLIENT_LINK) && has_link_local(SERVER_LINK));
+        };
 
         let server_index = sysfs::ifindex(SERVER_LINK).unwrap();
         let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).unwrap();

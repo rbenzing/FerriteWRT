@@ -17,8 +17,9 @@ mod validate;
 
 pub use error::{ConfigError, Issue};
 pub use model::*;
+pub use owr_common::mac::{MacAddr, MacParseError};
 pub use store::Store;
-pub use types::{MacAddr, ParseError, PortRange, Secret};
+pub use types::{ParseError, PortRange, Secret};
 
 #[cfg(test)]
 mod tests;

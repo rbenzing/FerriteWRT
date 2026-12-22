@@ -1172,6 +1172,8 @@ name = "owr-common"
 version = "0.3.0"
 dependencies = [
  "proptest",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1242,6 +1244,7 @@ dependencies = [
  "futures-util",
  "ipnet",
  "netlink-packet-route",
+ "owr-common",
  "proptest",
  "rand",
  "rtnetlink",

@@ -15,13 +15,14 @@
 //!   exits 0 sooner is crash-looping politely and counts as a failure (backoff applies).
 //!   A clean exit of a oneshot completes it.
 //! * A spawn failure of a `restart = never` service leaves it stopped (no retry).
-//! * Stop is SIGTERM, then SIGKILL after `stop_timeout_ms`; once the main process is gone the
+//! * Stop is SIGTERM, then SIGKILL after `stop_timeout`; once the main process is gone the
 //!   whole process group is `SIGKILL`ed so nothing it forked outlives the stop.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tracing::Level;
 
 /// A `restart = always` service that exits 0 sooner than this after its start is failing.
@@ -46,36 +47,50 @@ pub enum RestartPolicy {
     Always,
 }
 
-/// Exponential restart delay: `initial_ms * factor^(n-1)` capped at `max_ms`.
+/// A time in a service definition: whole milliseconds, under a key that ends in `_ms`.
+fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    u64::deserialize(d).map(Duration::from_millis)
+}
+
+/// [`millis`] for a key that may be left out.
+fn opt_millis<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+    Ok(Option::<u64>::deserialize(d)?.map(Duration::from_millis))
+}
+
+/// Exponential restart delay: `initial * factor^(n-1)` capped at `max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Backoff {
-    pub initial_ms: u64,
-    pub max_ms: u64,
+    /// Key `initial_ms`.
+    #[serde(rename = "initial_ms", deserialize_with = "millis")]
+    pub initial: Duration,
+    /// Key `max_ms`.
+    #[serde(rename = "max_ms", deserialize_with = "millis")]
+    pub max: Duration,
     pub factor: u32,
 }
 
 impl Default for Backoff {
     fn default() -> Self {
         Self {
-            initial_ms: 500,
-            max_ms: 30_000,
+            initial: Duration::from_millis(500),
+            max: Duration::from_secs(30),
             factor: 2,
         }
     }
 }
 
 impl Backoff {
-    /// Delay before restart number `attempt` (1-based). Never exceeds `max_ms`.
+    /// Delay before restart number `attempt` (1-based). Never exceeds `max`.
     pub fn delay(&self, attempt: u32) -> Duration {
-        let mut ms = self.initial_ms;
+        let mut delay = self.initial;
         for _ in 1..attempt {
-            ms = ms.saturating_mul(u64::from(self.factor));
-            if ms >= self.max_ms {
+            delay = delay.saturating_mul(self.factor);
+            if delay >= self.max {
                 break;
             }
         }
-        Duration::from_millis(ms.min(self.max_ms))
+        delay.min(self.max)
     }
 }
 
@@ -91,8 +106,8 @@ pub enum HealthCheck {
     TcpPort(u16),
 }
 
-const fn default_stop_timeout_ms() -> u64 {
-    5000
+const fn default_stop_timeout() -> Duration {
+    Duration::from_secs(5)
 }
 
 const fn default_restart() -> RestartPolicy {
@@ -114,8 +129,13 @@ pub struct ServiceSpec {
     pub restart: RestartPolicy,
     #[serde(default)]
     pub backoff: Backoff,
-    #[serde(default = "default_stop_timeout_ms")]
-    pub stop_timeout_ms: u64,
+    /// How long a stop waits between SIGTERM and SIGKILL. Key `stop_timeout_ms`.
+    #[serde(
+        rename = "stop_timeout_ms",
+        default = "default_stop_timeout",
+        deserialize_with = "millis"
+    )]
+    pub stop_timeout: Duration,
     #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
@@ -129,9 +149,9 @@ pub struct ServiceSpec {
     /// Do not start while this path is missing (e.g. a config rendered by `owr-apply`).
     #[serde(default)]
     pub condition_path_exists: Option<PathBuf>,
-    /// Oneshot only: SIGTERM it if it runs longer than this.
-    #[serde(default)]
-    pub timeout_ms: Option<u64>,
+    /// Oneshot only: SIGTERM it if it runs longer than this. Key `timeout_ms`.
+    #[serde(rename = "timeout_ms", default, deserialize_with = "opt_millis")]
+    pub timeout: Option<Duration>,
     /// Any exit, spawn failure or timeout counts as completed so dependents still proceed.
     #[serde(default)]
     pub ignore_failure: bool,
@@ -155,21 +175,17 @@ impl ServiceSpec {
             env: Vec::new(),
             restart: RestartPolicy::Never,
             backoff: Backoff::default(),
-            stop_timeout_ms: default_stop_timeout_ms(),
+            stop_timeout: default_stop_timeout(),
             depends_on: Vec::new(),
             health: None,
             oneshot: false,
             console: false,
             condition_path_exists: None,
-            timeout_ms: None,
+            timeout: None,
             ignore_failure: false,
             sandbox: None,
             optional: false,
         }
-    }
-
-    fn stop_timeout(&self) -> Duration {
-        Duration::from_millis(self.stop_timeout_ms)
     }
 }
 
@@ -258,8 +274,12 @@ pub enum Signal {
 /// Output of the state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Spawn(Box<ServiceSpec>),
-    Kill { pid: u32, signal: Signal },
+    /// Start the service. The definition is shared with its supervisor, not copied.
+    Spawn(Arc<ServiceSpec>),
+    Kill {
+        pid: u32,
+        signal: Signal,
+    },
     ScheduleTick(Instant),
     Log(Level, String),
 }
@@ -286,7 +306,7 @@ pub struct ServiceStatus {
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)] // independent lifecycle flags; a state enum per flag adds nothing
 pub struct Supervisor {
-    spec: ServiceSpec,
+    spec: Arc<ServiceSpec>,
     state: State,
     /// Operator intent: should the service be up?
     wanted: bool,
@@ -314,7 +334,7 @@ fn after(t: Instant, d: Duration) -> Instant {
 impl Supervisor {
     pub fn new(spec: ServiceSpec) -> Self {
         Self {
-            spec,
+            spec: Arc::new(spec),
             state: State::Stopped,
             wanted: false,
             completed: false,
@@ -427,7 +447,7 @@ impl Supervisor {
         self.health_kill = false;
         self.timed_out = false;
         self.kill_sent = false;
-        out.push(Command::Spawn(Box::new(self.spec.clone())));
+        out.push(Command::Spawn(Arc::clone(&self.spec)));
         self.log(out, Level::INFO, "starting");
     }
 
@@ -438,7 +458,7 @@ impl Supervisor {
             pid,
             signal: Signal::Term,
         });
-        out.push(Command::ScheduleTick(after(now, self.spec.stop_timeout())));
+        out.push(Command::ScheduleTick(after(now, self.spec.stop_timeout)));
         self.log(out, Level::INFO, &format!("stopping pid {pid} (SIGTERM)"));
     }
 
@@ -644,9 +664,10 @@ impl Supervisor {
             }
             State::Running { pid, since }
                 if self.spec.oneshot
-                    && self.spec.timeout_ms.is_some_and(|t| {
-                        now.saturating_duration_since(since) >= Duration::from_millis(t)
-                    }) =>
+                    && self
+                        .spec
+                        .timeout
+                        .is_some_and(|limit| now.saturating_duration_since(since) >= limit) =>
             {
                 self.timed_out = true;
                 self.log(out, Level::WARN, "run-time limit exceeded; terminating");
@@ -654,7 +675,7 @@ impl Supervisor {
             }
             State::Stopping { pid, since }
                 if !self.kill_sent
-                    && now.saturating_duration_since(since) >= self.spec.stop_timeout() =>
+                    && now.saturating_duration_since(since) >= self.spec.stop_timeout =>
             {
                 self.kill_sent = true;
                 out.push(Command::Kill {
@@ -766,8 +787,8 @@ mod tests {
     #[test]
     fn backoff_custom_factor_saturates() {
         let b = Backoff {
-            initial_ms: u64::MAX / 2,
-            max_ms: 10_000,
+            initial: Duration::from_millis(u64::MAX / 2),
+            max: secs(10),
             factor: 1000,
         };
         assert_eq!(b.delay(5).as_millis(), 10_000);
@@ -1367,20 +1388,48 @@ mod tests {
         assert_eq!(
             s.backoff,
             Backoff {
-                initial_ms: 100,
-                max_ms: 30_000,
+                initial: Duration::from_millis(100),
+                max: secs(30),
                 factor: 2
             }
         );
-        assert_eq!(s.stop_timeout_ms, 5000);
+        assert_eq!(s.stop_timeout, secs(5));
         assert_eq!(s.health, Some(HealthCheck::TcpPort(80)));
         assert!(!s.oneshot);
+    }
+
+    /// The keys of a service file say their unit: whole milliseconds.
+    #[test]
+    fn toml_times_are_milliseconds_under_keys_ending_in_ms() {
+        let one = |body: &str| -> Result<ServiceSpec, toml::de::Error> {
+            toml::from_str(&format!("name = \"a\"\nexec = [\"/bin/a\"]\n{body}"))
+        };
+        let s = one(
+            "stop_timeout_ms = 250\ntimeout_ms = 1500\n[backoff]\ninitial_ms = 100\nmax_ms = 900\nfactor = 3\n",
+        )
+        .unwrap();
+        assert_eq!(s.stop_timeout, Duration::from_millis(250));
+        assert_eq!(s.timeout, Some(Duration::from_millis(1500)));
+        assert_eq!(s.backoff.initial, Duration::from_millis(100));
+        assert_eq!(s.backoff.max, Duration::from_millis(900));
+        assert_eq!(s.backoff.delay(2), Duration::from_millis(300));
+        assert_eq!(s.backoff.delay(3), Duration::from_millis(900));
+        assert_eq!(one("").unwrap().timeout, None);
+        for unknown in [
+            "stop_timeout = 250",
+            "timeout = 1500",
+            "[backoff]\ninitial = 100",
+        ] {
+            assert!(one(unknown).is_err(), "{unknown}");
+        }
+        assert!(one("timeout_ms = -1").is_err());
+        assert!(one("timeout_ms = \"1s\"").is_err());
     }
 
     fn kmod() -> Supervisor {
         let mut spec = ServiceSpec::new("kmodloader", &["/sbin/kmodloader"]);
         spec.oneshot = true;
-        spec.timeout_ms = Some(60_000);
+        spec.timeout = Some(secs(60));
         spec.ignore_failure = true;
         Supervisor::new(spec)
     }
@@ -1416,7 +1465,7 @@ mod tests {
         let t0 = Instant::now();
         let mut spec = ServiceSpec::new("slow", &["/bin/slow"]);
         spec.oneshot = true;
-        spec.timeout_ms = Some(1000);
+        spec.timeout = Some(secs(1));
         spec.restart = RestartPolicy::OnFailure;
         let mut s = Supervisor::new(spec);
         up(&mut s, 5, t0);

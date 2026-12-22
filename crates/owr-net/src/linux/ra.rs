@@ -175,48 +175,12 @@ async fn serve(
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod tests {
-    use std::process::Command;
-
-    use rtnetlink::{LinkUnspec, LinkVeth};
-
     use super::*;
+    use crate::linux::testnet::Veth;
     use crate::ra::{
         MAX_INITIAL_RTR_ADVERT_INTERVAL, MIN_DELAY_BETWEEN_RAS, ROUTER_ADVERTISEMENT,
         ROUTER_LIFETIME, router_advertisement,
     };
-
-    /// Deletes the veth pair (both ends) when the test ends, also on failure.
-    struct Veth(&'static str);
-    impl Drop for Veth {
-        fn drop(&mut self) {
-            let _ = Command::new("ip").args(["link", "del", self.0]).status();
-        }
-    }
-
-    fn ip(args: &[&str]) -> bool {
-        Command::new("ip")
-            .args(args)
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-
-    fn conf(link: &str, key: &str, value: &str) {
-        std::fs::write(format!("/proc/sys/net/ipv6/conf/{link}/{key}"), value).unwrap();
-    }
-
-    /// Whether `link` has a usable (non-tentative) link-local address.
-    fn has_link_local(link: &str) -> bool {
-        std::fs::read_to_string("/proc/net/if_inet6")
-            .unwrap_or_default()
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>())
-            .any(|f| {
-                f.len() == 6
-                    && f[5] == link
-                    && f[0].starts_with("fe80")
-                    && u8::from_str_radix(f[4], 16).is_ok_and(|flags| flags & 0x40 == 0)
-            })
-    }
 
     async fn next_ra(socket: &UdpSocket, within: Duration) -> Option<(Vec<u8>, SocketAddr)> {
         let mut buf = [0u8; 1500];
@@ -236,34 +200,7 @@ mod tests {
     /// A veth pair `server` / `host`, both up with a link-local address, and a raw `ICMPv6`
     /// socket on the host end. `None` when the test cannot run (not root, no `ip`).
     async fn pair(server: &'static str, host: &'static str) -> Option<(Veth, UdpSocket, u32)> {
-        if !rustix::process::geteuid().is_root() || !ip(&["link", "show", "lo"]) {
-            return None;
-        }
-        let _ = ip(&["link", "del", server]);
-        // rtnetlink rather than `ip`: BusyBox `ip` ignores the peer name.
-        let (conn, handle, _) = rtnetlink::new_connection().unwrap();
-        tokio::spawn(conn);
-        handle
-            .link()
-            .add(LinkVeth::new(server, host).build())
-            .execute()
-            .await
-            .unwrap();
-        let veth = Veth(server);
-        for link in [server, host] {
-            conf(link, "accept_dad", "0");
-            // No kernel solicitations: the only one the server sees is the test's.
-            conf(link, "router_solicitations", "0");
-            let up = LinkUnspec::new_with_name(link).up().build();
-            handle.link().set(up).execute().await.unwrap();
-        }
-        for _ in 0..100 {
-            if has_link_local(server) && has_link_local(host) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(has_link_local(server) && has_link_local(host));
+        let veth = Veth::pair(server, host).await?;
 
         let host_index = sysfs::ifindex(host).unwrap();
         let socket = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6)).unwrap();
