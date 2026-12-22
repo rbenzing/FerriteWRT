@@ -55,6 +55,9 @@ build/
   rootfs-overlay/              files synced into <openwrt>/files, i.e. into the image
   Dockerfile, build-image.sh   reproducible Linux build (Windows host uses Docker)
 boards/<profile>.toml          one file per supported router, named by OpenWrt profile
+upstream/openwrt               submodule pointer: the pinned OpenWrt commit (never checked out
+                               here; the build clones the tree elsewhere)
+scripts/openwrt-pin.sh         prints that commit and the kernel version a tree builds
 scripts/openwrt-device-facts.sh  everything OpenWrt knows about one device, for porting
 ```
 

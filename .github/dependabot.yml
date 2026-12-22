@@ -30,6 +30,19 @@ updates:
       actions:
         patterns: ["*"]
 
+  # The OpenWrt source tree the images are built from (kernel, drivers, the C programs) is
+  # pinned as the submodule pointer upstream/openwrt; .gitmodules names the branch it follows.
+  # This is how kernel point releases reach the firmware. CI on such a pull request proves
+  # that every board's config survives and reports the kernel change; it does not build an
+  # image. Before a release, prove the build on a dry run of the release workflow or an -rc
+  # tag (docs/BUILD.md, "The pinned OpenWrt tree").
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "openwrt"
+
   - package-ecosystem: docker
     directory: /build
     schedule:

@@ -1,6 +1,7 @@
 # ferritewrt: OpenWrt config shared by every board. build-image.sh writes this file
 # followed by build/openwrt/<board>.diffconfig to <openwrt>/.config and runs
-# "make defconfig". Pinned OpenWrt: c1bd42c934, kernel 6.18.
+# "make defconfig". The OpenWrt commit is pinned as the submodule pointer upstream/openwrt
+# (scripts/openwrt-pin.sh prints it).
 #
 # Format: ./scripts/diffconfig.sh output. Every line here and in the board file is
 # checked against the expanded .config after defconfig (build-image.sh fails and lists

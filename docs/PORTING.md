@@ -59,12 +59,13 @@ router. Open an issue first so the design can be agreed.
 ## What you need
 
 - A checkout of this repository.
-- The OpenWrt source tree at the revision FerriteWRT pins (`OPENWRT_REV` in
-  `build/build-image.sh`), next to this repository or anywhere you like:
+- The OpenWrt source tree at the revision FerriteWRT pins (the submodule pointer
+  `upstream/openwrt`; `scripts/openwrt-pin.sh` prints it), next to this repository or
+  anywhere you like:
 
   ```bash
-  git clone https://github.com/openwrt/openwrt.git ../openwrt
-  git -C ../openwrt checkout "$(sed -n 's/^OPENWRT_REV=\([0-9a-f]*\).*/\1/p' build/build-image.sh)"
+  git clone "$(scripts/openwrt-pin.sh --url)" ../openwrt
+  git -C ../openwrt checkout "$(scripts/openwrt-pin.sh)"
   ```
 
 - The router's **OpenWrt profile name**: the name OpenWrt's firmware selector and image

@@ -3,7 +3,7 @@
 # (see run-in-docker.sh) but works on any Linux host with the Dockerfile's packages.
 #
 #   build-image.sh --board glinet_gl-mt6000 [--openwrt-dir /work/openwrt]
-#                  [--openwrt-rev c1bd42c934] [--openwrt-repo URL] [--jobs N]
+#                  [--openwrt-rev COMMIT] [--openwrt-repo URL] [--jobs N]
 #                  [--skip-rust] [--version <semver>] [--config-only]
 #
 # Idempotent: every step converges on the same state when re-run, and unchanged
@@ -17,8 +17,8 @@ LOG="$OUT_DIR/build.log"
 
 BOARD=""
 OPENWRT_DIR=/work/openwrt
-OPENWRT_REV=c1bd42c934            # pinned OpenWrt commit (kernel 6.18)
-OPENWRT_REPO=https://github.com/openwrt/openwrt.git
+OPENWRT_REV=""                    # default: the pinned commit (scripts/openwrt-pin.sh)
+OPENWRT_REPO=""                   # default: the pinned tree's URL (.gitmodules)
 JOBS=$(nproc)
 SKIP_RUST=0
 CONFIG_ONLY=0                     # stop after .config + kernel fragment (CI diffconfig check)
@@ -67,6 +67,13 @@ done
 [ -n "$BOARD" ] || { printf '--board is required\n' >&2; usage 2; }
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--jobs must be a positive integer, got '$JOBS'"
 [ "$(id -u)" -ne 0 ] || die "OpenWrt refuses to build as root; run as an unprivileged user"
+
+# The OpenWrt tree is pinned as a submodule pointer of this repository; see the script.
+OPENWRT_PIN="$REPO_ROOT/scripts/openwrt-pin.sh"
+[ -n "$OPENWRT_REV" ] || OPENWRT_REV=$(bash "$OPENWRT_PIN") \
+  || die "cannot read the pinned OpenWrt commit; pass --openwrt-rev"
+[ -n "$OPENWRT_REPO" ] || OPENWRT_REPO=$(bash "$OPENWRT_PIN" --url) \
+  || die "cannot read the OpenWrt repository URL; pass --openwrt-repo"
 
 # [workspace.package] version of the root Cargo.toml (first match inside that table).
 workspace_version() {
@@ -160,6 +167,21 @@ checkout_openwrt() {
   else
     log "OpenWrt already at $want"
   fi
+}
+
+# Kernel version the checked-out tree builds for this board's target, read from the tree's
+# files (no build needed); "unknown" when they do not say.
+source_kernel_version() {
+  bash "$OPENWRT_PIN" --kernel "$OPENWRT_DIR" "$TARGET/$SUBTARGET" || echo unknown
+}
+
+# Logged for every build, and left in build/out/<board>.kernel-source as
+# "<target>/<subtarget> <version>": CI reports from it what a moved pin does to the kernel.
+note_source_kernel() {
+  local ver
+  ver=$(source_kernel_version)
+  log "OpenWrt $(git -C "$OPENWRT_DIR" rev-parse --short=10 HEAD) builds kernel $ver for $TARGET/$SUBTARGET"
+  echo "$TARGET/$SUBTARGET $ver" > "$OUT_DIR/$BOARD.kernel-source"
 }
 
 # --- (b) feeds -------------------------------------------------------------------
@@ -359,24 +381,15 @@ verify_rootfs() {
 # --- (g)(h) collect and summarise ------------------------------------------------
 # Kernel version the images were built with. First choice: the name of the kernel build tree,
 # build_dir/target-*/linux-<target>_<subtarget>/linux-6.18.60, which is the version itself (the
-# same tree verify_kernel_config reads); .config has no CONFIG_LINUX_* symbol for a target's
-# default kernel, which is why the older lookup below gave "unknown" for v0.3.0-rc.1 and -rc.2.
-# Fallback: CONFIG_LINUX_<maj>_<min>=y from .config, patch level from
-# target/linux/generic/kernel-<maj>.<min> ("LINUX_VERSION-6.18 = .60"). "unknown" when neither
-# works (e.g. a layout change in a newer OpenWrt).
+# same tree verify_kernel_config reads). Fallback: what the tree's own files say it builds for
+# this target (source_kernel_version). "unknown" when neither works (e.g. a layout change in a
+# newer OpenWrt).
 kernel_version() {
-  local ver sub f tree
+  local ver tree
   tree=$(find "$OPENWRT_DIR/build_dir" -maxdepth 3 -type d -path "*/linux-${TARGET}_${SUBTARGET}/linux-[0-9]*" -print 2>/dev/null | head -n1 || true)
   ver=${tree##*/linux-}
   if [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "$ver"; return 0; fi
-  ver=$(sed -n 's/^CONFIG_LINUX_\([0-9][0-9]*\)_\([0-9][0-9]*\)=y$/\1.\2/p' "$OPENWRT_DIR/.config" 2>/dev/null | head -n1 || true)
-  [ -n "$ver" ] || { echo unknown; return 0; }
-  for f in "$OPENWRT_DIR/target/linux/generic/kernel-$ver" "$OPENWRT_DIR/include/kernel-$ver"; do
-    [ -f "$f" ] || continue
-    sub=$(sed -n "s/^LINUX_VERSION-${ver//./\.}[[:space:]]*=[[:space:]]*\.\([0-9][0-9]*\)\$/\1/p" "$f" | head -n1 || true)
-    if [ -n "$sub" ]; then echo "$ver.$sub"; return 0; fi
-  done
-  echo unknown
+  source_kernel_version
 }
 
 # Release artifacts, named ferritewrt-<board>-v<version>-<type>.bin (OpenWrt's own file names
@@ -443,6 +456,7 @@ summarise() {
 
 checkout_openwrt
 check_no_feeds
+note_source_kernel
 if [ "$CONFIG_ONLY" -eq 1 ]; then
   log "--config-only: skipping the Rust build and rootfs staging"
 else
