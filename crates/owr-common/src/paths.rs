@@ -18,6 +18,13 @@ pub const PPPOE_CONF: &str = "pppoe-wan.conf";
 /// The ISP's DNS servers as pppd writes them, inside [`RUN_DIR`]. pppd's path is fixed at
 /// `/etc/ppp/resolv.conf`; the image build makes that a symlink to this file.
 pub const PPP_RESOLV: &str = "resolv.conf.ppp";
+/// Directory inside [`RUN_DIR`] that holds [`RESOLV_AUTO`]. A directory of its own because
+/// the list is replaced by rename and dnsmasq re-reads it while confined: its sandbox grants
+/// reading this directory, since a grant on the file would stay with the file it replaced.
+pub const DNS_DIR: &str = "dns";
+/// The upstream DNS servers of a static or DHCP WAN (dnsmasq's `resolv-file`), inside
+/// [`RUN_DIR`].
+pub const RESOLV_AUTO: &str = "dns/resolv.conf.auto";
 /// The management API's pid file, inside [`RUN_DIR`]. owr-api writes it once it listens;
 /// owr-init reads it as the API's health check, and a boot counts as running only then.
 pub const API_PID: &str = "owr-api.pid";

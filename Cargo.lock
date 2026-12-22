@@ -1085,6 +1085,7 @@ dependencies = [
  "owr-wifi",
  "p256",
  "p384",
+ "proptest",
  "rand",
  "rtnetlink",
  "rustls",

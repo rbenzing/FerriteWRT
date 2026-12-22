@@ -15,11 +15,16 @@
 //! Paths a profile writes are created by the supervisor before the start, so the daemon never
 //! needs the right to create files where it must not ([`Profile::prepare`]).
 //!
+//! A grant on a file belongs to that file, not to its name: when the file is replaced by
+//! rename (`owr_common::atomic_write`), a running daemon has no access to the new one. A
+//! file that is replaced while its reader runs is therefore granted through a directory
+//! ([`Profile::read_dirs`]).
+//!
 //! The profiles are written from the daemons' documented behaviour and our rendered configs,
 //! not from a trace on the router. `/etc/ferritewrt/sandbox.off` turns them off (reboot or
 //! restart the service), which is the way out if one turns out too tight.
 
-use owr_common::paths::{CONFIG_DIR, PPP_RESOLV, PPPOE_CONF, RUN_DIR};
+use owr_common::paths::{CONFIG_DIR, DNS_DIR, PPP_RESOLV, PPPOE_CONF, RUN_DIR};
 
 use crate::services::PPPOE_SERVICE;
 
@@ -62,8 +67,13 @@ pub const DEV_WRITE: &[&str] = &["/dev/null"];
 pub struct Profile {
     pub name: String,
     pub keep_caps: Vec<Cap>,
-    /// Files it reads (its rendered config).
+    /// Files it reads (its rendered config). Only for files that are never replaced by
+    /// rename while the service runs: the grant stays with the file that was there at the
+    /// start. Anything that is replaced goes into [`Profile::read_dirs`].
     pub read_files: Vec<String>,
+    /// Directories it reads, with whatever is in them now or later; created before the
+    /// start.
+    pub read_dirs: Vec<String>,
     /// Existing files it rewrites (leases, pid file); created empty before the start.
     pub write_files: Vec<String>,
     /// Trees in which it may write existing files but create nothing (`/proc/sys/net`).
@@ -76,7 +86,8 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Files and directories the supervisor creates before starting the service.
+    /// Files and directories the supervisor creates before starting the service (the
+    /// directories it only reads are created too, see [`Profile::read_dirs`]).
     pub fn prepare(&self) -> (Vec<&str>, Vec<&str>) {
         (
             self.write_files.iter().map(String::as_str).collect(),
@@ -107,12 +118,11 @@ pub fn profile_for(service: &str) -> Option<Profile> {
                     Cap::SetGid,
                 ],
                 // resolv.conf.ppp: the ISP's DNS servers on a PPPoE WAN (owr-apply creates
-                // it before dnsmasq starts, so the rule has a file to attach to).
-                read_files: vec![
-                    run("dnsmasq.conf"),
-                    run("resolv.conf.auto"),
-                    run(PPP_RESOLV),
-                ],
+                // it before dnsmasq starts, so the rule has a file to attach to; pppd
+                // overwrites it in place). The list of any other WAN is replaced by rename,
+                // hence its directory.
+                read_files: vec![run("dnsmasq.conf"), run(PPP_RESOLV)],
+                read_dirs: vec![run(DNS_DIR)],
                 write_files: vec![run("dhcp.leases"), run("dnsmasq.pid")],
                 write_trees: Vec::new(),
                 own_dirs: Vec::new(),
@@ -128,6 +138,7 @@ pub fn profile_for(service: &str) -> Option<Profile> {
                 name: service.to_owned(),
                 keep_caps: vec![Cap::NetAdmin, Cap::NetRaw],
                 read_files: vec![run(PPPOE_CONF)],
+                read_dirs: Vec::new(),
                 write_files: vec![run(PPP_RESOLV)],
                 write_trees: Vec::new(),
                 own_dirs: Vec::new(),
@@ -144,6 +155,7 @@ pub fn profile_for(service: &str) -> Option<Profile> {
         name: service.to_owned(),
         keep_caps: vec![Cap::NetAdmin, Cap::NetRaw],
         read_files: vec![run(&format!("hostapd-phy{phy}.conf"))],
+        read_dirs: Vec::new(),
         write_files: Vec::new(),
         write_trees: strings(&["/proc/sys/net"]),
         own_dirs: vec![run("hostapd")],
@@ -165,6 +177,8 @@ pub fn launcher_argv(profile: &str, exec: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use owr_common::paths::RESOLV_AUTO;
+
     use super::*;
 
     #[test]
@@ -201,6 +215,7 @@ mod tests {
             let paths = p
                 .read_files
                 .iter()
+                .chain(&p.read_dirs)
                 .chain(&p.write_files)
                 .chain(&p.write_trees)
                 .chain(&p.own_dirs)
@@ -211,6 +226,18 @@ mod tests {
             }
         }
         assert_eq!(ETC_HIDDEN, ["ferritewrt"]);
+    }
+
+    /// owr-apply replaces the DNS server list by rename each time a lease brings new
+    /// servers, and dnsmasq reads it again while it runs. A grant on the file would stay
+    /// with the file dnsmasq started with, so the grant is on the directory.
+    #[test]
+    fn the_dns_server_list_is_granted_through_its_directory() {
+        let d = profile_for("dnsmasq").unwrap();
+        let list = run(RESOLV_AUTO);
+        assert!(!d.read_files.contains(&list), "{:?}", d.read_files);
+        assert_eq!(d.read_dirs, [run(DNS_DIR)]);
+        assert!(list.starts_with(&format!("{}/", run(DNS_DIR))), "{list}");
     }
 
     #[test]

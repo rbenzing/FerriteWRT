@@ -239,7 +239,7 @@ mod dnsmasq_follow_ups {
         for line in [
             "dhcp-leasefile=/tmp/owr-run/dhcp.leases",
             "pid-file=/tmp/owr-run/dnsmasq.pid",
-            "resolv-file=/tmp/owr-run/resolv.conf.auto",
+            "resolv-file=/tmp/owr-run/dns/resolv.conf.auto",
         ] {
             assert!(p.dnsmasq_conf.lines().any(|l| l == line), "{line}");
         }

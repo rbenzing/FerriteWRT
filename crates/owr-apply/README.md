@@ -71,7 +71,7 @@ dnsmasq runs as its compiled-in default user, which the image must contain; `con
 | `resolv.conf.ppp` | written by pppd (`/etc/ppp/resolv.conf` links here), created empty first | none, dnsmasq re-reads it |
 | `dnsmasq.conf` | dnsmasq | restart dnsmasq |
 | `netd.json` | `owr-apply netd` (a view: the daemon derives the same plan from the config) | restart `owr-netd` |
-| `resolv.conf.auto` | dnsmasq `resolv-file` | none, dnsmasq re-reads it |
+| `dns/resolv.conf.auto` | dnsmasq `resolv-file`. In a directory of its own: it is replaced by rename, and dnsmasq's sandbox grants the directory (a grant on the file would stay with the replaced file) | none, dnsmasq re-reads it |
 
 ## `apply_all` sequence
 

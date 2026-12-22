@@ -7,13 +7,13 @@
 //! | `netd.json` | `owr-apply netd` (read-only view; a change restarts the daemon) | 0644 |
 //! | `pppoe-wan.conf` | pppd, only on a `PPPoE` WAN (removed otherwise) | 0600 (password) |
 //! | `resolv.conf.ppp` | written by pppd (created empty here); dnsmasq `resolv-file` on `PPPoE` | 0644 |
-//! | `resolv.conf.auto` | dnsmasq `resolv-file` | 0644 |
+//! | `dns/resolv.conf.auto` | dnsmasq `resolv-file` (replaced by rename, so in a directory dnsmasq's sandbox grants as a whole) | 0644 |
 
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use owr_common::paths::{PPP_RESOLV, PPPOE_CONF};
+use owr_common::paths::{DNS_DIR, PPP_RESOLV, PPPOE_CONF};
 use owr_common::{AtomicWriteError, Outcome, atomic_write};
 use owr_config::{Config, WanProto};
 use serde::Serialize;
@@ -27,8 +27,8 @@ use crate::{NetdPlan, Plans, PppoePlan};
 pub const DNSMASQ_CONF: &str = "dnsmasq.conf";
 /// File name of the network daemon plan inside the run directory.
 pub const NETD_PLAN: &str = "netd.json";
-/// File name of the upstream resolver list inside the run directory.
-pub const RESOLV_AUTO: &str = "resolv.conf.auto";
+/// The upstream resolver list inside the run directory.
+pub use owr_common::paths::RESOLV_AUTO;
 
 /// Mode of daemon configs that contain no secrets.
 const DAEMON_MODE: u32 = 0o644;
@@ -98,8 +98,14 @@ fn write_pppoe(plan: Option<&PppoePlan>, run_dir: &Path) -> Result<bool, FilesEr
     Ok(atomic_write(&conf, text.as_bytes(), SECRET_MODE)? == Outcome::Written)
 }
 
-/// Write `<run_dir>/resolv.conf.auto` for `dns`; `true` when its content changed.
+/// Write [`RESOLV_AUTO`] below `run_dir` for `dns` (its directory is created if missing);
+/// `true` when its content changed.
 pub fn write_resolv(run_dir: &Path, dns: &[IpAddr]) -> Result<bool, FilesError> {
+    let dir = run_dir.join(DNS_DIR);
+    std::fs::create_dir_all(&dir).map_err(|source| FilesError::Io {
+        context: format!("creating {}", dir.display()),
+        source,
+    })?;
     write_text(run_dir, RESOLV_AUTO, &resolv_conf(dns))
 }
 

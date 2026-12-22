@@ -27,11 +27,15 @@ const PRIO_STDOUT: u8 = 6;
 const PRIO_STDERR: u8 = 4;
 
 /// Create what a confined service writes but may not create itself: its files (empty, 0644)
-/// and its own directories (0700). Existing ones are left alone.
+/// and its own directories (0700), and the directories it reads (0755), so that the grant has
+/// a directory to attach to. Existing ones are left alone.
 fn prepare(profile: &Profile) -> io::Result<()> {
     let (files, dirs) = profile.prepare();
     for dir in dirs {
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    for dir in &profile.read_dirs {
+        DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
     }
     for file in files {
         OpenOptions::new()

@@ -749,4 +749,27 @@ mod tests {
             assert_eq!(soon.due(), t0);
         }
     }
+
+    proptest::proptest! {
+        #[test]
+        fn garbage_is_never_a_panic(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..300),
+        ) {
+            let _ = is_router_solicitation(&bytes);
+        }
+
+        /// Whatever follows the header, a solicitation that is accepted consists of whole
+        /// options: cutting its last byte off always makes it a refused one.
+        #[test]
+        fn an_accepted_solicitation_has_no_partial_option(
+            options in proptest::collection::vec(proptest::prelude::any::<u8>(), 1..64),
+        ) {
+            let mut p = vec![ROUTER_SOLICITATION, 0, 0, 0, 0, 0, 0, 0];
+            p.extend(options);
+            if is_router_solicitation(&p) {
+                p.pop();
+                proptest::prop_assert!(!is_router_solicitation(&p));
+            }
+        }
+    }
 }

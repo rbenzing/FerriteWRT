@@ -39,8 +39,35 @@ All notable changes to FerriteWRT are recorded here. The format follows
   service no longer copies its definition.
 - `atomic_write` removes its temporary file through a guard, so no way out of it leaves the
   file behind; the two error paths that exist were already covered.
+- More generated-input tests of what the network can send. `owr-net`: the DHCPv6 codec and
+  reply analysis (garbage, garbage inside the delegation, damaged replies whose accepted
+  leases must keep every promise of the lease type) and the router solicitation check.
+  `owr-api` (`tests/fuzz.rs`): generated requests over every route, with arbitrary
+  parameters, headers and bodies, for a client without a session, a viewer, an administrator
+  session without the CSRF token and an administrator: nothing changes that may not, no
+  answer is a server error, no answer carries a password hash.
+
+### Removed
+- `odhcp6c` is no longer in the image. Nothing started it: the DHCPv6 client is
+  `owr-apply netd`.
 
 ### Fixed
+- **DNS on a DHCP or static WAN with the dnsmasq sandbox (in v0.3.0).** dnsmasq was granted
+  reading `/run/ferritewrt/resolv.conf.auto` as a file. Such a grant belongs to the file that
+  is there when dnsmasq starts, and the list is replaced by rename when a lease brings the
+  ISP's DNS servers, so dnsmasq was refused the new list and kept the one it started with (an
+  empty one on a DHCP WAN). Found by reading the code, not on a router. The list now lives in
+  `/run/ferritewrt/dns/`, and the profile grants that directory. A Linux test shows both
+  halves on a kernel with Landlock: a replaced file is refused through a grant on the file and
+  readable through a grant on its directory. CI now fails that test, instead of skipping it,
+  on a kernel without Landlock.
+- **A DHCP server could keep the router busy.** The DHCPv4 client took a lease of a second,
+  or renewal times of a second, at face value, and the DHCPv6 client's floor of 30 s for T1
+  did not hold when T2 or the lifetimes were smaller. The client then renewed, and the
+  network daemon converged the network, as fast as the server answered. A DHCPv4 lease
+  shorter than 60 s now counts as 60 s, DHCPv4 renewal times below 30 s are ignored (the
+  defaults of half and 7/8 of the lease apply), and DHCPv6 T1 and T2 are at least 30 s.
+  Property tests pin this for any times a server sends.
 - `owr-net` read a MAC address with a sign in one part (`+a:bb:cc:dd:ee:ff`) as valid, which
   the settings and the Wi-Fi plan refused. In the firmware that parser only reads the addresses
   the kernel reports (sysfs), so no input from the settings reached it.

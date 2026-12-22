@@ -60,7 +60,8 @@ kernel or the kept C daemons, and side channels on the SoC.
   bounding set to what each needs (network administration, raw sockets, low ports;
   dnsmasq also its user switch), sets `no_new_privs`, restricts the file system with
   Landlock to the system directories, its rendered config and its own state files
-  (`/etc/ferritewrt`, the data partition and block devices are unreachable), and denies
+  (`/etc/ferritewrt`, the data partition and block devices are unreachable; dnsmasq reads
+  the directory with the upstream DNS list, which is replaced while it runs), and denies
   module loading, mounts, kexec, reboot, ptrace, bpf, `io_uring`, keyrings and clock
   changes with seccomp. Untested on hardware; `/etc/ferritewrt/sandbox.off` disables it.
   `owr-api`, `owr-apply` and the network daemon `owr-netd` (Rust, need broad network and

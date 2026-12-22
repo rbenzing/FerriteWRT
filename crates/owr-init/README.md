@@ -117,12 +117,23 @@ module, mount, namespace, kexec, reboot, ptrace, bpf, `io_uring`, keyring and cl
 then execs the daemon. It fails closed (exit 126, reason in the service's journal); a kernel
 without Landlock is reported and tolerated. Profile paths that do not exist are reported and
 get no rule. `/etc/ferritewrt/sandbox.off` turns confinement off at the next service start.
+
+A grant on a file belongs to that file, not to its name. A file that is replaced by rename
+while its reader runs (the DNS server list, written with `atomic_write`) is therefore granted
+through its directory (`Profile::read_dirs`, created 0755 before the start): dnsmasq reads
+`/run/ferritewrt/dns/`. `read_files` is only for files that stay the same file for as long
+as the service runs (a rendered config read at the start, a file its writer overwrites in
+place).
 The profiles come from the daemons' documentation and our rendered configs, not a trace on
 the router: first hardware boots should watch these services' journals.
 
 Linux test `linux::sandbox::tests::confined_process_is_restricted` (root only) re-runs the
 test binary as a confined child and checks its bounding set, `no_new_privs`, seccomp mode, a
 refused `mount` and a refused write outside the profile.
+`a_replaced_file_is_reachable_through_its_directory_only` (no root needed) shows the rule
+above: after `atomic_write` replaced two files, the confined thread reads the one in a granted
+directory and is refused the one granted as a file. With `OWR_REQUIRE_LANDLOCK` set (CI) a
+kernel without Landlock fails it instead of skipping.
 
 ## Adding a service
 Add a `ServiceSpec` in `src/services.rs::build_services` (absolute `exec`, `restart`,

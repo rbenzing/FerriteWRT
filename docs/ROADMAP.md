@@ -11,7 +11,7 @@ Current state and the next hardware step are in [STATUS.md](STATUS.md).
 - Done: porting path for other OpenWrt routers (`docs/PORTING.md`,
   `scripts/openwrt-device-facts.sh`, the `ferrite-forge` skill for Claude Code, Codex and
   Gemini CLI (run with Claude Code only), per-board CI config check).
-- Kept C daemons: hostapd, nft, dnsmasq, odhcp6c, ppp, busybox (rescue),
+- Kept C daemons: hostapd, nft, dnsmasq, ppp, busybox (rescue),
   e2fsprogs/f2fs-tools, uboot-envtools, fitblk.
 - **Open exit criteria:** initramfs image boots on a Flint 2 via U-Boot TFTP, LAN bridge +
   DHCP + NAT + both radios work, UI reachable at https://192.168.8.1.
@@ -54,7 +54,7 @@ Done in v0.3.0 since v0.3.0-rc.2, untested on hardware:
 
 Open:
 - WAN IPv6 (done, untested on hardware): the DHCPv6 prefix-delegation client (`owr-net`,
-  replaces the unused `odhcp6c`), advertisements that carry the delegated prefix, the
+  replaces `odhcp6c`, which is no longer in the image), advertisements that carry the delegated prefix, the
   `owr-apply` integration (a /64 per bridge, `accept_ra`, `+ipv6`, persisted lease, DNS) and
   the firewall, which already served IPv6 (a test pins it). Left: an rc to try it on hardware,
   and `IA_NA` for an ISP that insists on a DHCPv6 address (the WAN address is SLAAC today).

@@ -1001,7 +1001,7 @@ fn explicit_dns_servers_replace_the_resolv_file() {
     assert!(!conf.contains("resolv-file"));
 
     let conf = plans(&defaults()).dnsmasq_conf;
-    assert!(conf.contains("resolv-file=/run/ferritewrt/resolv.conf.auto"));
+    assert!(conf.contains("resolv-file=/run/ferritewrt/dns/resolv.conf.auto"));
     assert!(!conf.contains("no-resolv"));
 }
 

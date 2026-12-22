@@ -10,6 +10,11 @@ touching a router.
   hardware. Its downloads were checked with `owr release verify` and `owr upgrade --check`
   (the signature, every hash, and "FerriteWRT 0.3.0 for glinet_gl-mt6000"), as those of rc.2
   were. v0.2.1 is the stable release before it. v0.3.0-rc.1 and -rc.2 are the pre-releases.
+  **Known defect in v0.3.0 (and both release candidates), found by reading the code:** on a
+  DHCP or static WAN the confined dnsmasq is refused the ISP's DNS server list once it is
+  replaced, so hosts on the LAN would get no name resolution. `touch
+  /etc/ferritewrt/sandbox.off` and a reboot avoid it; the fix is on `main` (CHANGELOG
+  `[Unreleased]`, "Fixed") and needs a v0.3.1.
 - **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
@@ -41,7 +46,12 @@ touching a router.
   all, among them changes to the Wi-Fi driver stack (the `mac80211` patches) and to the
   MediaTek boot loader packages. **No image has been built from the new pin**: CI proved only
   that the board's config survives it. Before the next release: a dry run of the release
-  workflow, then a boot on a router (`docs/BUILD.md`).
+  workflow, then a boot on a router (`docs/BUILD.md`). Fixed since: the dnsmasq sandbox
+  defect above (the DNS list moved to `/run/ferritewrt/dns/`, which the profile grants as a
+  directory), and both DHCP clients no longer follow a server into renewing every second
+  (floors of 30 s). `odhcp6c` left the image. More generated-input tests (`owr-net`,
+  `owr-api`). Not seen yet: the new Linux test of the Landlock rule in CI, and an image
+  built without `odhcp6c`.
 - **Waiting on the owner:** boot the v0.3.0 initramfs image on the Flint 2 with the
   checklist below; anything that fails is fixed and shipped as v0.3.1
   (`docs/VERSIONING.md`).
@@ -60,11 +70,11 @@ touching a router.
 | Typed config (`owr-config`) | Unit tests incl. proptests; secrets never echoed in parse errors; argon2 params bounded |
 | Firewall renderer (`owr-fw`) | Snapshot tests of the nft ruleset; every CI run loads the rendered rulesets (board defaults plus `build/nft-check/*.toml`: VLANs, port forwards, every custom-rule kind, static WAN, offload on and off) into a real kernel with `nft -f` in a throw-away network namespace (`scripts/check-nft.sh`), after a negative control proves the kernel rejects a bad ruleset; Linux applier tested with a fake `nft`; name allow-list prevents comment injection |
 | Wi-Fi renderer + hostapd control client (`owr-wifi`) | Snapshot tests of hostapd.conf; control-socket client tested on Linux against a fake hostapd |
-| Network planner + DHCPv4 client (`owr-net`) | Planner proven idempotent by an in-memory kernel simulator and proptest; DHCP codec fuzzed; state machine tested with fake transport |
+| Network planner + DHCP clients (`owr-net`) | Planner proven idempotent by an in-memory kernel simulator and proptest; DHCPv4 and DHCPv6 codecs, the DHCPv6 reply analysis and the router solicitation check fed generated input (proptest); property tests pin that no server-sent times make a client renew sooner than 30 s; state machines tested with fake transport |
 | PID 1 (`owr-init`) | Host tests on the pure state machines; supervisor smoke-tested in `--test-mode` on Linux (WSL) |
-| Daemon sandbox (`owr-init --sandbox`) | Launcher run as root under WSL: capability bounding set, `no_new_privs`, seccomp filter mode and a denied `mount` checked from inside the confined process; Landlock refuses writes outside the profile |
+| Daemon sandbox (`owr-init --sandbox`) | Launcher run as root under WSL: capability bounding set, `no_new_privs`, seccomp filter mode and a denied `mount` checked from inside the confined process; Landlock refuses writes outside the profile. A Linux test (no root; CI requires Landlock for it) shows that a file replaced by rename is refused through a grant on the file and readable through a grant on its directory |
 | Upgrades (`owr-upgrade`, `owr upgrade`, UI) | Signature, hash, board, version and image-reader checks unit-tested, including tampered and malformed bundles; the write plan executed against files with read-back; API upload, check and install tested against the mock and the real backend |
-| HTTPS API (`owr-api`) | Tests incl. real TLS 1.2/1.3 handshakes that pin the cipher and key exchange policy (AES-256-GCM, hybrid `X25519MLKEM768` with classical fallback) and show that a P-256 certificate built the way earlier builds did still serves; CSRF/RBAC/rate-limit/audit behaviour |
+| HTTPS API (`owr-api`) | Tests incl. real TLS 1.2/1.3 handshakes that pin the cipher and key exchange policy (AES-256-GCM, hybrid `X25519MLKEM768` with classical fallback) and show that a P-256 certificate built the way earlier builds did still serves; CSRF/RBAC/rate-limit/audit behaviour; generated requests over every route (`tests/fuzz.rs`) for a client without a session, a viewer, an administrator session without the CSRF token and an administrator |
 | Web UI | Driven in Chromium via Playwright against the mock backend: setup wizard, dashboard, network, wireless pages |
 | Mapping + apply orchestration (`owr-apply`) | Snapshot tests for nft/hostapd/dnsmasq output; apply step order host-tested |
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |

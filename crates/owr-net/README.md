@@ -53,6 +53,9 @@ advertisements on Linux only. `owr-apply netd` runs the clients and the advertis
 `wire` is a hand-written, bounds-checked codec (messages up to 1500 bytes, repeated
 options concatenated per RFC 3396, option 121 supported, fuzzed with proptest). `dhcp::run_with` is generic over `Transport`, so the
 state machine is tested with a fake network and paused tokio time.
+A server cannot make the client renew at once: a lease shorter than 60 s counts as 60 s, and
+T1/T2 are taken from the server only when T1 is at least 30 s (otherwise half and 7/8 of the
+lease), so the first renewal is never sooner than 30 s after the lease (property-tested).
 Replies are accepted only for our xid / MAC; in REQUESTING and RENEWING also only from
 the selected server (REBINDING: any server, but a server id is required), an ACK must
 confirm the requested address, and a NAK needs a server id. Leases with a prefix
@@ -86,8 +89,12 @@ WAN port itself or, under a `PPPoE` interface (which has no address), the physic
   longer than /64 (cannot be split into /64s), link-local, multicast, unspecified, withdrawn
   (valid 0) or has preferred above valid; host bits are cleared. Without a usable prefix the
   reply fails. T1/T2 of 0 or T1 above T2 are replaced by 0.5 and 0.8 of the shortest preferred
-  lifetime (a floor of 30 s for T1, never above T2). DNS servers: at most 3, global or
-  unique-local unicast. Packets are bounded (4 KiB, 64 options).
+  lifetime; both are at least 30 s, whatever the server sends, so that a server cannot make
+  the client renew as fast as it answers (a delegation valid for less is over before its
+  renewal, and the client starts again with a Solicit). DNS servers: at most 3, global or
+  unique-local unicast. Packets are bounded (4 KiB, 64 options). Property tests feed
+  `Message::parse` and `analyse` garbage and damaged replies: no panic, and an accepted
+  lease keeps every promise of `Lease6`.
 - `split_into_64s(prefixes, n)` returns the first `n` /64 subnets in order, for the owner to
   assign to the LAN-side bridges.
 

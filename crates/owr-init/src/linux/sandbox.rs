@@ -181,6 +181,7 @@ fn landlock_rules(p: &Profile) -> Vec<(PathBuf, BitFlags<AccessFs>)> {
         (fixed(DEV_READ), read_only),
         (fixed(DEV_WRITE), file_rw),
         (owned(&p.read_files), read_only),
+        (owned(&p.read_dirs), read),
         (owned(&p.write_files), file_rw),
         (owned(&p.write_trees), tree_write),
         (owned(&p.own_dirs), own),
@@ -213,6 +214,7 @@ fn landlock(p: &Profile) -> Result<(), String> {
         let s = path.to_string_lossy();
         p.read_files
             .iter()
+            .chain(&p.read_dirs)
             .chain(&p.write_files)
             .chain(&p.write_trees)
             .chain(&p.own_dirs)
@@ -295,6 +297,92 @@ mod tests {
             "{rules:?}"
         );
         assert!(rules.iter().any(|(path, _)| path == Path::new("/usr")));
+    }
+
+    /// With this set, a kernel without Landlock fails the tests that need it (CI sets it, so
+    /// a passing run there is a run in which Landlock was enforced).
+    const REQUIRE_LANDLOCK_ENV: &str = "OWR_REQUIRE_LANDLOCK";
+
+    fn replace(path: &Path, content: &str) {
+        owr_common::atomic_write(path, content.as_bytes(), 0o644).unwrap();
+    }
+
+    fn denied(read: &std::io::Result<String>) -> bool {
+        matches!(read, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
+    /// Why the DNS server list is granted through its directory: a grant on a file stays
+    /// with that file. After `atomic_write` put a new file in its place, a confined reader is
+    /// refused the new one, while a file in a granted directory stays readable.
+    ///
+    /// Landlock confines the calling thread, so only the reader thread is restricted and the
+    /// test thread keeps the right to replace the files. Needs no root.
+    #[test]
+    fn a_replaced_file_is_reachable_through_its_directory_only() {
+        let root = tempfile::tempdir().unwrap();
+        let by_dir = root.path().join("dir/list");
+        let by_file = root.path().join("file/list");
+        let outside = root.path().join("outside");
+        for file in [&by_dir, &by_file] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            replace(file, "old");
+        }
+        fs::write(&outside, "x").unwrap();
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let profile = Profile {
+            name: "replace-probe".to_owned(),
+            keep_caps: Vec::new(),
+            read_files: vec![text(&by_file)],
+            read_dirs: vec![text(by_dir.parent().unwrap())],
+            write_files: Vec::new(),
+            write_trees: Vec::new(),
+            own_dirs: Vec::new(),
+            devices: Vec::new(),
+        };
+
+        let (confined_tx, confined_rx) = std::sync::mpsc::channel();
+        let (replaced_tx, replaced_rx) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn({
+            let (by_dir, by_file, outside) = (by_dir.clone(), by_file.clone(), outside.clone());
+            move || {
+                set_no_new_privs(true).unwrap();
+                landlock(&profile).unwrap();
+                let before = (fs::read_to_string(&by_dir), fs::read_to_string(&by_file));
+                confined_tx.send(before).unwrap();
+                replaced_rx.recv().unwrap();
+                (
+                    fs::read_to_string(&by_dir),
+                    fs::read_to_string(&by_file),
+                    fs::read_to_string(&outside),
+                )
+            }
+        });
+        let before = confined_rx.recv().unwrap();
+        replace(&by_dir, "new");
+        replace(&by_file, "new");
+        replaced_tx.send(()).unwrap();
+        let (dir_after, file_after, outside_after) = reader.join().unwrap();
+
+        if outside_after.is_ok() {
+            // A kernel without Landlock restricts nothing; there is nothing to show.
+            assert!(
+                std::env::var_os(REQUIRE_LANDLOCK_ENV).is_none(),
+                "Landlock is not enforced on this kernel"
+            );
+            return;
+        }
+        assert!(denied(&outside_after), "{outside_after:?}");
+        assert_eq!(before.0.unwrap(), "old", "granted through the directory");
+        assert_eq!(before.1.unwrap(), "old", "granted as a file");
+        assert_eq!(
+            dir_after.unwrap(),
+            "new",
+            "the directory grant covers the new file"
+        );
+        assert!(
+            denied(&file_after),
+            "the file grant stayed with the replaced file: {file_after:?}"
+        );
     }
 
     /// Set in the child run of [`confined_process_is_restricted`].
