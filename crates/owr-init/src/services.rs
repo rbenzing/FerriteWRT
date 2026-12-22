@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use owr_common::paths::{API_PID, CONFIG_DIR, PPPOE_CONF, RUN_DIR};
+use owr_common::paths::{API_PID, CONFIG_DIR, NETD_PLAN, PPPOE_CONF, RUN_DIR};
 use serde::Deserialize;
 
 use crate::sandbox::profile_for;
@@ -19,8 +19,14 @@ pub const APPLY_BIN: &str = "/sbin/owr-apply";
 /// The management API and web UI. Every binary of this project is installed to `/sbin` by
 /// `build/build-image.sh`.
 pub const API_BIN: &str = "/sbin/owr-api";
+/// Service of the management API and web UI. Confined ([`crate::sandbox`]).
+pub const API_SERVICE: &str = "owr-api";
+/// Service of the applier (`owr-apply serve`): the one process that installs settings and
+/// applies them and the network daemon's leases while the router runs. Not confined: it
+/// converges the network, loads the firewall and writes sysctls.
+pub const APPLIER_SERVICE: &str = "owr-applyd";
 /// Service of the network daemon (`owr-apply netd`: WAN DHCP client, IPv6 router
-/// advertisements). Runs unconfined, like `owr-apply`: it converges the network.
+/// advertisements). Confined ([`crate::sandbox`]): it hands its leases to the applier.
 pub const NETD_SERVICE: &str = "owr-netd";
 /// Service of pppd on a `PPPoE` WAN; started only while its options file exists.
 pub const PPPOE_SERVICE: &str = "pppoe-wan";
@@ -125,7 +131,7 @@ pub fn build_services(ctx: &ServiceContext) -> Vec<ServiceSpec> {
     // The management UI is how a broken config gets fixed: it needs the drivers (network
     // devices), not the applied config. It is the one daemon the boot fails without, and it
     // counts as up once it listens (it writes its pid file then), not once it was started.
-    let mut api = daemon("owr-api", &[API_BIN]);
+    let mut api = daemon(API_SERVICE, &[API_BIN]);
     api.depends_on = vec!["kmodloader".to_owned()];
     api.optional = false;
     api.health = Some(HealthCheck::PidFile(format!("{RUN_DIR}/{API_PID}").into()));
@@ -135,14 +141,16 @@ pub fn build_services(ctx: &ServiceContext) -> Vec<ServiceSpec> {
     let mut pppoe = daemon(PPPOE_SERVICE, &[PPPD_BIN, "file", &pppoe_conf]);
     pppoe.condition_path_exists = Some(pppoe_conf.into());
 
-    let mut out = vec![
-        kmodloader(),
-        apply,
-        dnsmasq,
-        daemon(NETD_SERVICE, &[APPLY_BIN, "--log", "info", "netd"]),
-        pppoe,
-        api,
-    ];
+    // The applier takes over from `owr-apply boot`: it starts once that has ended, so the
+    // two never change the system at the same time.
+    let applier = daemon(APPLIER_SERVICE, &[APPLY_BIN, "--log", "info", "serve"]);
+
+    // The network daemon runs the plan the apply wrote, and nothing without one.
+    let netd_plan = format!("{RUN_DIR}/{NETD_PLAN}");
+    let mut netd = daemon(NETD_SERVICE, &[APPLY_BIN, "--log", "info", "netd"]);
+    netd.condition_path_exists = Some(netd_plan.into());
+
+    let mut out = vec![kmodloader(), apply, applier, dnsmasq, netd, pppoe, api];
     for phy in &ctx.radio_phys {
         let conf = format!("{RUN_DIR}/hostapd-phy{phy}.conf");
         let mut hostapd = daemon(&format!("hostapd-phy{phy}"), &["/usr/sbin/hostapd", &conf]);
@@ -268,7 +276,14 @@ mod tests {
         };
         assert_eq!(
             confined(&ctx()),
-            ["dnsmasq", "pppoe-wan", "hostapd-phy0", "hostapd-phy1"]
+            [
+                "dnsmasq",
+                "owr-netd",
+                "pppoe-wan",
+                "owr-api",
+                "hostapd-phy0",
+                "hostapd-phy1"
+            ]
         );
         let off = ServiceContext {
             sandbox: false,
@@ -296,6 +311,7 @@ mod tests {
             [
                 "kmodloader",
                 "owr-apply",
+                "owr-applyd",
                 "dnsmasq",
                 "owr-netd",
                 "pppoe-wan",
@@ -317,6 +333,21 @@ mod tests {
         let netd = specs.iter().find(|s| s.name == NETD_SERVICE).unwrap();
         assert_eq!(netd.exec, ["/sbin/owr-apply", "--log", "info", "netd"]);
         assert!(!netd.oneshot, "the network daemon runs until stopped");
+        assert_eq!(
+            netd.condition_path_exists
+                .as_deref()
+                .and_then(|p| p.to_str()),
+            Some("/run/ferritewrt/netd.json"),
+            "the network daemon runs the plan the apply wrote"
+        );
+        let applier = specs.iter().find(|s| s.name == APPLIER_SERVICE).unwrap();
+        assert_eq!(applier.exec, ["/sbin/owr-apply", "--log", "info", "serve"]);
+        assert_eq!(
+            applier.depends_on,
+            ["owr-apply"],
+            "the applier starts once the boot's apply has ended"
+        );
+        assert!(applier.optional && applier.sandbox.is_none());
         let api = specs.iter().find(|s| s.name == "owr-api").unwrap();
         assert_eq!(api.exec, ["/sbin/owr-api"]);
         // The boot waits for what the management UI needs, and fails without it. Every
@@ -380,7 +411,7 @@ mod tests {
             checked,
             [(
                 "owr-api",
-                &HealthCheck::PidFile("/run/ferritewrt/owr-api.pid".into())
+                &HealthCheck::PidFile("/run/ferritewrt/api/owr-api.pid".into())
             )]
         );
     }

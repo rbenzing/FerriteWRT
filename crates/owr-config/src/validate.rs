@@ -67,6 +67,10 @@ impl Issues {
 }
 
 /// A LAN or VLAN subnet (or the static WAN subnet) with the config path it came from.
+fn has_enabled_admin(users: &[User]) -> bool {
+    users.iter().any(|u| u.enabled && u.role == Role::Admin)
+}
+
 struct Subnet {
     path: String,
     label: String,
@@ -74,6 +78,12 @@ struct Subnet {
 }
 
 impl Config {
+    /// Whether somebody can still manage the router: an enabled user with the admin role.
+    /// Not part of [`Config::validate`]: a router that was never set up has no users yet.
+    pub fn has_enabled_admin(&self) -> bool {
+        has_enabled_admin(&self.users)
+    }
+
     /// Check every invariant that does not need to know the board. Collects all issues.
     pub fn validate(&self) -> Result<(), Vec<Issue>> {
         let mut issues = Issues::default();
@@ -395,7 +405,7 @@ fn check_users(users: &[User], issues: &mut Issues) {
     );
     // An empty list is the unconfigured first-boot state; once users exist, at least one
     // enabled admin must remain or the device is unmanageable.
-    if !users.is_empty() && !users.iter().any(|u| u.enabled && u.role == Role::Admin) {
+    if !users.is_empty() && !has_enabled_admin(users) {
         issues.add(
             "users",
             "at least one enabled user with role 'admin' is required",

@@ -11,7 +11,7 @@ use owr_init::client::InitStatus;
 use crate::CliError;
 
 pub(crate) fn run(out: &mut dyn Write, json: bool) -> Result<(), CliError> {
-    let path = std::path::Path::new(owr_common::paths::RUN_DIR).join("init.sock");
+    let path = std::path::Path::new(owr_common::paths::RUN_DIR).join(owr_common::paths::INIT_SOCK);
     let status = fetch(&path)?;
     if json {
         writeln!(out, "{}", serde_json::to_string(&status)?)?;

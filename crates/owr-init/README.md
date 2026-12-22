@@ -32,8 +32,9 @@ on EIO): use `linux::console_log`; clippy denies `print_stderr`/`print_stdout`.
 5. Hostname from `config.toml` `[system] hostname` (default `ferritewrt`), then the event loop:
    `kmodloader` (oneshot, 60 s limit, failure ignored) -> uevent coldplug -> `owr-apply boot`
    (oneshot, 120 s limit, failure logged at error level and visible as `failures` in `status`, but
-   never blocking) -> dnsmasq, `owr-netd` (`owr-apply netd`: WAN DHCP client, IPv6 router
-   advertisements), `pppoe-wan` (pppd, only while `/run/ferritewrt/pppoe-wan.conf` exists),
+   never blocking) -> the applier `owr-applyd` (`owr-apply serve`: installs settings and applies
+   them and the network daemon's leases), dnsmasq, `owr-netd` (`owr-apply netd`: WAN DHCP client,
+   IPv6 router advertisements; only while `/run/ferritewrt/netd.json` exists), `pppoe-wan` (pppd, only while `/run/ferritewrt/pppoe-wan.conf` exists),
    hostapd per radio (`dropbear -F -R` if
    `/etc/ferritewrt/ssh.enabled` exists). `owr-api` depends on `kmodloader` only, so an apply that
    fails or hangs does not hold the management UI back. The UI listens on the LAN address, though,
@@ -55,7 +56,7 @@ ioctl); cmdline has `owr.failsafe=1`; `/etc/ferritewrt/failsafe` exists (one-sho
 consecutive boots did not reach "running" within 240 s (`/etc/ferritewrt/bootcount`, reset to 0 once
 running); or the data partition failed. A boot is running when every service that is not
 `optional` is up: `kmodloader` and `owr-apply boot` have finished and `owr-api` listens. "Listens"
-is the API's health check: `/run/ferritewrt/owr-api.pid`, which `owr-api` writes once its TLS files
+is the API's health check: `/run/ferritewrt/api/owr-api.pid`, which `owr-api` writes once its TLS files
 load and its address is bound, names a live process. Having been started is not enough. The 240 s are more than the
 time limits of the two steps together (60 s + 120 s; a test holds them together), so a slow
 boot is not taken for a failed one. An API that listened and fails later does not undo
@@ -71,7 +72,7 @@ Dedicated thread writes `\0` every 10 s. It stops (hardware reset) if the main l
 90 s, or, **only while the boot has not yet reached running and a boot counter exists**
 (`watchdog::should_inhibit`), a service that is not `optional` is `failed` (10 failures within
 5 min) or the boot is overdue (240 s). That is the only case where the reset provably ends in
-failsafe after 3 boots. Every daemon but `owr-api` is `optional` (dnsmasq, `owr-netd`, pppd,
+failsafe after 3 boots. Every daemon but `owr-api` is `optional` (`owr-applyd`, dnsmasq, `owr-netd`, pppd,
 hostapd, dropbear): the router can be managed without it and a reset would not bring it back, so
 one that crashes or cannot be started never resets the board and never delays "running".
 Once running (counter back at 0) a failed service is only logged at error level and drives the
@@ -106,9 +107,9 @@ is what `owr-api` and `owr status` use: one connection per call, 2 s timeouts, r
 validated with the same rule as init (`ClientError::{BadName, UnknownService, Refused, ..}`).
 
 ## Sandboxed daemons
-dnsmasq, `pppoe-wan` (pppd) and `hostapd-phy<N>` carry `ServiceSpec::sandbox` (profiles in
-`src/sandbox.rs`). The supervisor creates the files a profile writes (empty, 0644) and the
-directories it owns (0700), then starts `owr-init --sandbox <profile> -- <exec>`. The launcher
+dnsmasq, `pppoe-wan` (pppd), `hostapd-phy<N>`, `owr-netd` and `owr-api` carry
+`ServiceSpec::sandbox` (profiles in `src/sandbox.rs`). The supervisor creates the files a profile
+writes (empty, 0644) and the directories it owns (0700), then starts `owr-init --sandbox <profile> -- <exec>`. The launcher
 (`src/linux/sandbox.rs`) drops every capability outside the profile from the bounding set,
 clears the ambient set, sets `no_new_privs`, applies a Landlock ruleset (ABI v5: read and
 execute `/bin /sbin /usr /lib`, read `/proc /sys`, every `/etc` entry except `ferritewrt`, a few
@@ -117,6 +118,10 @@ module, mount, namespace, kexec, reboot, ptrace, bpf, `io_uring`, keyring and cl
 then execs the daemon. It fails closed (exit 126, reason in the service's journal); a kernel
 without Landlock is reported and tolerated. Profile paths that do not exist are reported and
 get no rule. `/etc/ferritewrt/sandbox.off` turns confinement off at the next service start.
+A service whose files or directories the supervisor cannot create is not started (a failed
+start, which its restart policy handles). For `owr-api` that is two directories in the settings
+directory: with that file system full or read-only on the first boot of this version, there is
+no management API until it is writable again.
 
 A grant on a file belongs to that file, not to its name. A file that is replaced by rename
 while its reader runs (the DNS server list, written with `atomic_write`) is therefore granted
@@ -126,6 +131,25 @@ as the service runs (a rendered config read at the start, a file its writer over
 place).
 The profiles come from the daemons' documentation and our rendered configs, not a trace on
 the router: first hardware boots should watch these services' journals.
+
+Who may change what (the table and the reasons are in the module documentation of
+`src/sandbox.rs`): the settings directory `/etc/ferritewrt` is reachable by `owr-api` only, which
+reads it and writes two directories in it (`tls`, `audit`); the run directory's files belong to
+the applier, and each confined service writes only what is its own there (`owr-api`: `api/` and
+`hostapd-cli/`; `owr-netd`: `netd/`). `owr-api` keeps one capability (`NET_BIND_SERVICE`),
+`owr-netd` two (`NET_RAW`, `NET_BIND_SERVICE`). The applier `owr-applyd` and `owr-apply boot`
+have no profile. Tests of the profiles as data hold these lines: only the API reaches the
+settings directory, no profile can create or replace a file of the applier, and the staging
+directory and the lease directory are each writable by exactly one profile. A profile is built
+for a pair of roots (`profile_in`, `Roots`), so that a test can enforce the real profile on
+directories of its own: `owr_init::linux::restrict_files` prepares and applies the Landlock part
+to the calling thread, which is how `owr-api` and `owr-apply` run their own code under their
+profiles without root.
+
+Every confined service is still uid 0, and init's control socket does not check who asks: a
+confined service can ask for everything `owr-api` can, the journal, a restart, a reboot, a
+power-off and an upgrade from a directory it names (init verifies the release signature; an
+older genuine release with `downgrade wipe` passes). Open, see `SECURITY.md`.
 
 Linux test `linux::sandbox::tests::confined_process_is_restricted` (root only) re-runs the
 test binary as a confined child and checks its bounding set, `no_new_privs`, seccomp mode, a

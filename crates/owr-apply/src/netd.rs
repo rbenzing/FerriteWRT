@@ -1,20 +1,21 @@
 //! What the network daemon (`owr-apply netd`, service `owr-netd`) runs: the WAN `DHCPv4`
 //! client and the IPv6 router advertisements of the LAN-side bridges.
 //!
-//! The plan is written to `<run_dir>/netd.json` with the other daemon files (see `files`),
-//! so that a config change that changes it restarts the daemon, and so that what the
-//! daemon runs can be read on the router. The daemon derives the same plan from the config.
+//! The plan is written to `<run_dir>/netd.json` with the other daemon files (see `files`).
+//! That file is all the daemon reads: it is confined and has no access to the settings. A
+//! change of the settings that changes the plan changes the file, and the supervisor
+//! restarts the daemon.
 
 use ipnet::IpNet;
 use owr_net::dhcp6::Dhcp6ClientSpec;
 use owr_net::ra::{RaSpec, SLAAC_PREFIX_LEN};
 use owr_net::{DhcpClientSpec, NetPlan};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pd::PdLink;
 
 /// The daemon's work.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetdPlan {
     /// The `DHCPv4` client of a DHCP WAN.
     pub dhcp: Option<DhcpClientSpec>,

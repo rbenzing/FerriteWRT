@@ -16,6 +16,7 @@ mod kmsg;
 mod mount_exec;
 mod runtime;
 mod sandbox;
+pub use sandbox::restrict_files;
 mod shutdown;
 mod spawn;
 mod uevent_sock;

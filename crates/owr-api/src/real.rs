@@ -4,9 +4,10 @@
 //! | API call | source of truth |
 //! |---|---|
 //! | `board`, `status` | board descriptor loaded at start, `/proc`, `/sys/class/thermal` |
-//! | `config`, `users`, `backup` | `config.toml` via `owr_config::Store` (secrets redacted on the way out) |
-//! | `save_config`, `restore` | validate, `Store::save_for`, [`Applier`] (`owr_apply::run::apply_all`), then init restarts the daemons whose files changed |
-//! | `network_status` | rtnetlink dump (`owr_net::linux::observe`) + the persisted DHCP lease |
+//! | `config`, `users`, `backup` | `config.toml`, read and never written (`owr_config::Store::read_for`; secrets redacted on the way out) |
+//! | `save_config`, `restore` | validate, then the applier service installs the staged settings, applies them and has init restart the daemons whose files changed |
+//! | user edits | validate, then the applier service installs them without applying |
+//! | `network_status` | rtnetlink dump (`owr_net::linux::observe`) + the network daemon's DHCP lease |
 //! | `wireless_status` | the hostapd control sockets |
 //! | `dhcp_leases` | the dnsmasq lease file |
 //! | `logs`, `services`, `service_action`, `reboot`, `upgrade` | init's control socket (`owr_init::client`) |
@@ -15,6 +16,12 @@
 //! Everything that blocks (files, sockets, argon2) runs in `spawn_blocking`. Operations that
 //! read-modify-write the configuration hold one async mutex, so concurrent saves, restores
 //! and user edits cannot lose each other's changes.
+//!
+//! This process changes nothing itself. It runs confined (`owr_init::sandbox`): of the
+//! settings directory and the run directory it may read everything and write only its own
+//! corners. A change of the settings is written to [`RealConfig::staged`] and the applier
+//! (`owr-apply serve`) is asked to commit it; the applier checks the
+//! staged file again and is the one that writes `config.toml`.
 
 use std::collections::HashMap;
 use std::io::{self, Read as _};
@@ -23,13 +30,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use owr_apply::run::{ApplyError, ApplyOutcome, Paths};
+use owr_apply::ipc::{Reply, Request};
+use owr_apply::outcome::ApplyOutcome;
 use owr_board::{Board, BoardError};
-use owr_common::{Outcome, paths};
+use owr_common::paths;
 use owr_config::{Config, ConfigError, Role as CfgRole, Secret, Store, User};
 use owr_init::client::{ClientError, InitClient};
 use owr_init::control::UpgradeRequest;
-use owr_init::services::{NETD_SERVICE, PPPOE_SERVICE};
 use owr_net::Observed;
 use owr_upgrade::bundle::{self, Expect};
 use owr_upgrade::release::parse_pubkey;
@@ -66,12 +73,14 @@ pub struct RealConfig {
     pub board_path: PathBuf,
     /// `config.toml`.
     pub config_path: PathBuf,
-    /// Rendered daemon configs, the persisted DHCP lease and the hostapd client sockets.
+    /// Rendered daemon configs, the network daemon's leases and the hostapd client sockets.
     pub run_dir: PathBuf,
     /// init's control socket.
     pub init_sock: PathBuf,
-    /// The `nft` binary used to load the firewall.
-    pub nft_bin: PathBuf,
+    /// The applier's socket.
+    pub apply_sock: PathBuf,
+    /// Where settings are staged for the applier (in this process's own directory).
+    pub staged: PathBuf,
     /// dnsmasq's lease file.
     pub leases_file: PathBuf,
     /// Directory with one hostapd control socket per BSS.
@@ -86,8 +95,9 @@ impl Default for RealConfig {
         Self {
             board_path: PathBuf::from(paths::BOARD_FILE),
             config_path: PathBuf::from(paths::CONFIG_FILE),
-            init_sock: run_dir.join("init.sock"),
-            nft_bin: Paths::default().nft_bin,
+            init_sock: run_dir.join(paths::INIT_SOCK),
+            apply_sock: run_dir.join(paths::APPLY_SOCK),
+            staged: run_dir.join(paths::STAGED_CONFIG),
             leases_file: run_dir.join("dhcp.leases"),
             hostapd_ctrl_dir: owr_wifi::ctrl_dir(),
             release_key: PathBuf::from(paths::RELEASE_KEY_FILE),
@@ -102,7 +112,9 @@ impl RealConfig {
     pub fn with_run_dir(run_dir: impl Into<PathBuf>) -> Self {
         let run_dir = run_dir.into();
         Self {
-            init_sock: run_dir.join("init.sock"),
+            init_sock: run_dir.join(paths::INIT_SOCK),
+            apply_sock: run_dir.join(paths::APPLY_SOCK),
+            staged: run_dir.join(paths::STAGED_CONFIG),
             leases_file: run_dir.join("dhcp.leases"),
             hostapd_ctrl_dir: run_dir.join("hostapd"),
             run_dir,
@@ -111,41 +123,60 @@ impl RealConfig {
     }
 }
 
-/// Applies a validated, persisted configuration to the running system.
-/// [`SystemApplier`] is the production one; tests plug in a recording no-op.
-pub trait Applier: std::fmt::Debug + Send + Sync + 'static {
-    fn apply<'a>(
-        &'a self,
-        board: &'a Board,
-        cfg: &'a Config,
-    ) -> BoxFuture<'a, Result<ApplyOutcome, ApplyError>>;
+/// Mode of the staged settings: they hold password hashes and passphrases.
+const STAGED_MODE: u32 = 0o600;
+
+/// Write `cfg` where the applier reads staged settings.
+fn stage(staged: &Path, cfg: &Config) -> Result<(), String> {
+    let text = Zeroizing::new(
+        cfg.to_toml_string()
+            .map_err(|e| format!("rendering the settings: {e}"))?,
+    );
+    owr_common::atomic_write(staged, text.as_bytes(), STAGED_MODE)
+        .map(|_| ())
+        .map_err(|e| format!("staging the settings: {e}"))
 }
 
-/// Drives netlink, nft and the daemon configs through `owr_apply::run::apply_all`.
+/// The applier service (`owr-apply serve`): stage the settings, ask over its socket.
 #[derive(Debug, Clone)]
-pub struct SystemApplier {
-    paths: Paths,
+struct RemoteApplier {
+    staged: PathBuf,
+    sock: PathBuf,
 }
 
-impl SystemApplier {
-    pub fn new(cfg: &RealConfig) -> Self {
+impl RemoteApplier {
+    fn new(cfg: &RealConfig) -> Self {
         Self {
-            paths: Paths {
-                run_dir: cfg.run_dir.clone(),
-                nft_bin: cfg.nft_bin.clone(),
-                ..Paths::default()
-            },
+            staged: cfg.staged.clone(),
+            sock: cfg.apply_sock.clone(),
         }
     }
 }
 
-impl Applier for SystemApplier {
-    fn apply<'a>(
-        &'a self,
-        board: &'a Board,
-        cfg: &'a Config,
-    ) -> BoxFuture<'a, Result<ApplyOutcome, ApplyError>> {
-        Box::pin(owr_apply::run::apply_all(board, cfg, &self.paths))
+impl RemoteApplier {
+    /// Have `cfg` installed, and with `apply` applied. `Err` when the applier could not be
+    /// asked at all; its answer says what was installed, applied and restarted, and what
+    /// was not.
+    async fn commit(&self, cfg: &Config, apply: bool) -> Result<Reply, String> {
+        stage(&self.staged, cfg)?;
+        let (staged, sock) = (self.staged.clone(), self.sock.clone());
+        let request = if apply {
+            Request::Commit
+        } else {
+            Request::Store
+        };
+        tokio::task::spawn_blocking(move || {
+            let reply = owr_apply::ipc::request(&sock, request)
+                .map_err(|e| format!("the applier ({}) did not answer: {e}", sock.display()));
+            // The staged copy has done its work, whatever came of it: nothing that
+            // was not confirmed stays behind to be committed later.
+            if let Err(e) = std::fs::remove_file(&staged) {
+                debug!(error = %e, "removing the staged settings failed");
+            }
+            reply
+        })
+        .await
+        .map_err(|e| format!("background task failed: {e}"))?
     }
 }
 
@@ -165,8 +196,8 @@ pub struct RealBackend {
     cfg: RealConfig,
     board: Arc<Board>,
     store: Store,
-    applier: Arc<dyn Applier>,
-    /// Serializes every read-modify-write of the configuration and every apply.
+    applier: RemoteApplier,
+    /// Serializes every read-modify-write of the configuration and every commit.
     write_lock: tokio::sync::Mutex<()>,
 }
 
@@ -277,14 +308,20 @@ fn load_error(e: &ConfigError) -> BackendError {
     BackendError::Unavailable(format!("stored configuration unusable: {e}"))
 }
 
-fn save_error(e: ConfigError) -> BackendError {
-    match e {
-        ConfigError::Invalid(issues) => BackendError::Invalid(issues_to_errors(issues)),
-        other => {
-            error!(error = %other, "saving the configuration failed");
-            BackendError::Internal(format!("saving the configuration failed: {other}"))
-        }
-    }
+/// The applier could not be asked.
+fn applier_error(e: String) -> BackendError {
+    error!(error = %e, "the applier is not available");
+    BackendError::Unavailable(e)
+}
+
+/// The applier answered and installed nothing. The settings were checked here before they
+/// were staged, so this is not the user's mistake.
+fn refused(reply: Reply) -> BackendError {
+    let reason = reply
+        .error
+        .unwrap_or_else(|| "the applier gave no reason".to_owned());
+    error!(%reason, "the applier did not install the settings");
+    BackendError::Internal(format!("saving the configuration failed: {reason}"))
 }
 
 fn init_error(e: &ClientError) -> BackendError {
@@ -363,11 +400,7 @@ fn user_info(user: &User) -> UserInfo {
 
 /// The backend refuses any change that would leave the router without an enabled admin.
 fn require_admin(cfg: &Config) -> BackendResult<()> {
-    if cfg
-        .users
-        .iter()
-        .any(|u| u.enabled && u.role == CfgRole::Admin)
-    {
+    if cfg.has_enabled_admin() {
         Ok(())
     } else {
         Err(BackendError::Invalid(ValidationErrors::single(
@@ -404,58 +437,6 @@ fn summarize(config_label: Option<&str>, outcome: &ApplyOutcome) -> Vec<String> 
         summary.push("PPPoE connection settings updated".to_owned());
     }
     summary
-}
-
-/// init's service names for the daemons whose files changed (`hostapd-<phy>` per radio, as
-/// in `owr_init::services`).
-fn daemons_to_restart(outcome: &ApplyOutcome) -> Vec<String> {
-    let mut names: Vec<String> = outcome
-        .hostapd_changed
-        .iter()
-        .filter(|(_, changed)| *changed)
-        .map(|(phy, _)| format!("hostapd-{phy}"))
-        .collect();
-    if outcome.dnsmasq_changed {
-        names.push("dnsmasq".to_owned());
-    }
-    if outcome.netd_changed {
-        names.push(NETD_SERVICE.to_owned());
-    }
-    if outcome.pppoe_changed {
-        names.push(PPPOE_SERVICE.to_owned());
-    }
-    names
-}
-
-/// Ask init to restart `names`; problems become warnings, never failures (the files are
-/// written, a reboot picks them up).
-fn restart_all(init_sock: &Path, names: &[String]) -> Vec<String> {
-    let client = match InitClient::connect(init_sock) {
-        Ok(client) => client,
-        Err(e) => {
-            warn!(error = %e, "init control socket unavailable");
-            return vec![format!(
-                "could not restart {}: init control socket unavailable ({e}); reboot to apply",
-                names.join(", ")
-            )];
-        }
-    };
-    names
-        .iter()
-        .filter_map(|name| match client.restart(name) {
-            Ok(()) => {
-                info!(service = %name, "restarted after configuration change");
-                None
-            }
-            Err(ClientError::UnknownService) => Some(format!(
-                "{name} is not supervised by init; reboot to start it"
-            )),
-            Err(e) => {
-                warn!(service = %name, error = %e, "restart failed");
-                Some(format!("restarting {name} failed: {e}"))
-            }
-        })
-        .collect()
 }
 
 fn probe_aps(ctrl_dir: &Path, ifnames: Vec<String>) -> HashMap<String, ApProbe> {
@@ -499,28 +480,25 @@ impl RealBackend {
     /// Load the board descriptor and use the production applier.
     pub fn new(cfg: RealConfig) -> Result<Self, BoardError> {
         let board = Board::load(&cfg.board_path)?;
-        let applier = Arc::new(SystemApplier::new(&cfg));
-        Ok(Self::with_applier(cfg, board, applier))
+        Ok(Self::with_board(cfg, board))
     }
 
-    /// Like [`new`](Self::new) with an explicit board and applier (tests).
-    pub fn with_applier(cfg: RealConfig, board: Board, applier: Arc<dyn Applier>) -> Self {
+    /// Like [`new`](Self::new) with a board that is loaded already.
+    pub fn with_board(cfg: RealConfig, board: Board) -> Self {
         Self {
             store: Store::new(&cfg.config_path),
             board: Arc::new(board),
-            applier,
+            applier: RemoteApplier::new(&cfg),
             cfg,
             write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// Load the configuration for the listener settings, writing the board defaults first
-    /// when there is none (first boot, as `owr-apply boot` does; the API does not wait for it).
+    /// Load the configuration for the listener settings. Reads only: on a first boot the
+    /// defaults are written by `owr-apply boot`, and until then there is no file (the
+    /// caller waits for it).
     pub fn startup(&self) -> Result<StartupInfo, ConfigError> {
-        let (cfg, created) = self.store.load_or_default(&self.board)?;
-        if created {
-            info!(path = %self.store.path().display(), "first boot: wrote the default configuration");
-        }
+        let cfg = self.store.read_for(&self.board)?;
         Ok(StartupInfo {
             lan_ipv4: cfg.network.lan.ipv4.addr(),
             hostname: cfg.system.hostname,
@@ -531,7 +509,7 @@ impl RealBackend {
 
     async fn load(&self) -> BackendResult<Config> {
         let (store, board) = (self.store.clone(), Arc::clone(&self.board));
-        blocking(move || store.load_for(&board).map_err(|e| load_error(&e))).await
+        blocking(move || store.read_for(&board).map_err(|e| load_error(&e))).await
     }
 
     /// Unredact `doc` against `stored`, parse it and run every check that `save_config` would
@@ -591,39 +569,32 @@ impl RealBackend {
         errs.into_result().map(|()| cfg)
     }
 
-    /// Persist `cfg`, apply it and restart the daemons whose files changed. The write lock
-    /// must be held. A failed apply is an internal error; the configuration stays saved and
-    /// the next boot applies it.
+    /// Have `cfg` installed and applied (the applier restarts the daemons whose files
+    /// changed). The write lock must be held, and `cfg` must have passed every check. A
+    /// failed apply is an internal error; the configuration stays saved and the next boot
+    /// applies it.
     async fn persist_and_apply(
         &self,
         cfg: Config,
         mut warnings: Vec<String>,
         label: &str,
     ) -> BackendResult<ApplyReport> {
-        let (store, board) = (self.store.clone(), Arc::clone(&self.board));
-        let (saved, cfg) = blocking(move || {
-            let saved = store.save_for(&cfg, &board).map_err(save_error)?;
-            Ok((saved, cfg))
-        })
-        .await?;
-        let applied = self.applier.apply(&self.board, &cfg).await;
-        let outcome = match &applied {
-            Ok(outcome) => Some(outcome),
-            Err(e) => e.partial_outcome(),
-        };
-        let label = (saved == Outcome::Written).then_some(label);
-        let nothing = ApplyOutcome::default();
-        let summary = summarize(label, outcome.unwrap_or(&nothing));
-        if let Some(outcome) = outcome {
-            warnings.extend(outcome.warnings.iter().cloned());
-            let names = daemons_to_restart(outcome);
-            if !names.is_empty() {
-                let sock = self.cfg.init_sock.clone();
-                let restart = blocking(move || Ok(restart_all(&sock, &names))).await?;
-                warnings.extend(restart);
-            }
+        let reply = self
+            .applier
+            .commit(&cfg, true)
+            .await
+            .map_err(applier_error)?;
+        if !reply.installed {
+            return Err(refused(reply));
         }
-        if let Err(e) = &applied {
+        let label = reply.written.then_some(label);
+        let nothing = ApplyOutcome::default();
+        let summary = summarize(label, reply.outcome.as_ref().unwrap_or(&nothing));
+        if let Some(outcome) = &reply.outcome {
+            warnings.extend(outcome.warnings.iter().cloned());
+        }
+        warnings.extend(reply.warnings);
+        if let Some(e) = &reply.error {
             error!(error = %e, "applying the configuration failed");
             return Err(BackendError::Internal(format!(
                 "applying the saved configuration failed (changed before the failure: {})",
@@ -641,20 +612,27 @@ impl RealBackend {
         })
     }
 
-    /// Read-modify-write the users under the write lock; refuses to leave no admin.
+    /// Read-modify-write the users under the write lock; refuses to leave no admin. The
+    /// result is installed without being applied: users change nothing in the system.
     async fn edit_config<F>(&self, edit: F) -> BackendResult<()>
     where
         F: FnOnce(&mut Config) -> BackendResult<()> + Send + 'static,
     {
         let _guard = self.write_lock.lock().await;
-        let (store, board) = (self.store.clone(), Arc::clone(&self.board));
-        blocking(move || {
-            let mut cfg = store.load_for(&board).map_err(|e| load_error(&e))?;
-            edit(&mut cfg)?;
-            require_admin(&cfg)?;
-            store.save_for(&cfg, &board).map(|_| ()).map_err(save_error)
-        })
-        .await
+        let mut cfg = self.load().await?;
+        edit(&mut cfg)?;
+        require_admin(&cfg)?;
+        check(&cfg, &self.board).map_err(BackendError::Invalid)?;
+        let reply = self
+            .applier
+            .commit(&cfg, false)
+            .await
+            .map_err(applier_error)?;
+        if reply.installed {
+            Ok(())
+        } else {
+            Err(refused(reply))
+        }
     }
 
     async fn init<T, F>(&self, f: F) -> BackendResult<T>
@@ -732,7 +710,7 @@ impl SystemBackend for RealBackend {
                 .board
                 .port(&cfg.network.wan.port)
                 .map(|p| p.netdev.clone());
-            let run_dir = self.cfg.run_dir.clone();
+            let run_dir = self.cfg.run_dir.join(paths::LEASE_DIR);
             let lease = match wan_dev.clone() {
                 Some(dev) => {
                     blocking(move || {
@@ -1050,43 +1028,6 @@ mod tests {
             summarize(None, &ApplyOutcome::default()),
             Vec::<String>::new()
         );
-    }
-
-    #[test]
-    fn only_changed_daemons_are_restarted_by_their_init_names() {
-        assert_eq!(daemons_to_restart(&outcome()), ["hostapd-phy0", "dnsmasq"]);
-        let all = ApplyOutcome {
-            netd_changed: true,
-            pppoe_changed: true,
-            ..outcome()
-        };
-        assert_eq!(
-            daemons_to_restart(&all),
-            ["hostapd-phy0", "dnsmasq", "owr-netd", "pppoe-wan"]
-        );
-        assert_eq!(
-            daemons_to_restart(&ApplyOutcome::default()),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn init_names_match_the_supervisor() {
-        // `hostapd-<phy>` is how owr-init names the per-radio daemon (services.rs).
-        let ctx = owr_init::services::ServiceContext {
-            failsafe: false,
-            apply_present: true,
-            ssh_enabled: false,
-            radio_phys: vec![0],
-            sandbox: true,
-        };
-        let names: Vec<String> = owr_init::services::build_services(&ctx)
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
-        for wanted in daemons_to_restart(&outcome()) {
-            assert!(names.contains(&wanted), "{wanted} not in {names:?}");
-        }
     }
 
     #[test]

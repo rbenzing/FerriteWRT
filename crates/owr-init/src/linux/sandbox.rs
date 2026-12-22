@@ -122,6 +122,20 @@ pub(super) fn confine(p: &Profile) -> Result<(), String> {
     seccomp()
 }
 
+/// Restrict what the calling thread, and every thread and process it starts from now on,
+/// can reach in the file system to what `p` allows: what the supervisor creates for `p`
+/// before a start (its files and directories), then the Landlock part of [`confine`], with
+/// the capabilities and the syscall filter left alone. Needs no root. `false` when this
+/// kernel has no Landlock and nothing was restricted.
+///
+/// This is how a test runs a daemon's own code against its profile (with
+/// `crate::sandbox::profile_in` and roots in a temporary directory); it cannot be undone.
+pub fn restrict_files(p: &Profile) -> Result<bool, String> {
+    super::spawn::prepare(p).map_err(|e| format!("preparing {}: {e}", p.name))?;
+    set_no_new_privs(true).map_err(|e| format!("no_new_privs: {e}"))?;
+    landlock(p)
+}
+
 fn capability(c: Cap) -> CapabilitySet {
     match c {
         Cap::NetAdmin => CapabilitySet::NET_ADMIN,
@@ -170,7 +184,9 @@ fn landlock_rules(p: &Profile) -> Vec<(PathBuf, BitFlags<AccessFs>)> {
         | AccessFs::Truncate
         | AccessFs::MakeReg
         | AccessFs::MakeSock
-        | AccessFs::RemoveFile;
+        | AccessFs::MakeDir
+        | AccessFs::RemoveFile
+        | AccessFs::RemoveDir;
 
     let read_only = BitFlags::from(AccessFs::ReadFile);
     let owned = |paths: &[String]| -> Vec<String> { paths.to_vec() };
@@ -203,7 +219,8 @@ fn landlock_rules(p: &Profile) -> Vec<(PathBuf, BitFlags<AccessFs>)> {
     rules
 }
 
-fn landlock(p: &Profile) -> Result<(), String> {
+/// `true` when the rules are enforced, `false` on a kernel without Landlock.
+fn landlock(p: &Profile) -> Result<bool, String> {
     let err = |what: &str, e: &dyn std::fmt::Display| format!("landlock {what}: {e}");
     let mut ruleset = Ruleset::default()
         .handle_access(AccessFs::from_all(LANDLOCK_ABI))
@@ -249,8 +266,9 @@ fn landlock(p: &Profile) -> Result<(), String> {
             "sandbox {}: this kernel has no Landlock; file system access is not restricted",
             p.name
         ));
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn seccomp() -> Result<(), String> {

@@ -1,13 +1,20 @@
 //! `owr-apply netd`: the long-running network daemon (service `owr-netd`).
 //!
-//! Runs what [`crate::NetdPlan`] lists: the WAN `DHCPv4` client, whose leases are applied
-//! with [`on_dhcp_lease`] / [`on_dhcp_lost`], the `DHCPv6` prefix-delegation client, whose
-//! leases are applied with [`on_dhcp6_lease`] / [`on_dhcp6_lost`] and then handed to the
-//! router advertisements, and one router advertisement sender per LAN-side link. Each lease
-//! event reloads the board and config from disk, so the converge uses the configuration saved
-//! last; when the plan itself changes, `netd.json` changes and the supervisor restarts the
-//! daemon. SIGTERM or SIGINT stops it; SIGHUP (init's `reload`) stops it cleanly too, and the
-//! supervisor starts it again with the current configuration.
+//! Runs what [`crate::NetdPlan`] lists: the WAN `DHCPv4` client, the `DHCPv6`
+//! prefix-delegation client, and one router advertisement sender per LAN-side link. It is
+//! the process that parses what the ISP's servers and the LAN's hosts send, so it is confined
+//! (`owr_init::sandbox`) and does nothing to the system itself:
+//!
+//! * its work is the plan the applier wrote to `netd.json`; it never reads the settings.
+//!   When the plan changes, the file changes and the supervisor restarts the daemon;
+//! * a lease it obtains is written to its own directory ([`owr_common::paths::LEASE_DIR`]),
+//!   a lease it loses is removed there, and then the applier is asked to look
+//!   ([`crate::ipc::Request::Leases`]). Addresses, routes and the DNS list are the applier's
+//!   to set. A lease that could not be reported stays in the directory, and the applier
+//!   converges with it when it starts.
+//!
+//! SIGTERM or SIGINT stops it; SIGHUP (init's `reload`) stops it cleanly too, and the
+//! supervisor starts it again with the current plan.
 //!
 //! The delegated prefix reaches the hosts through the advertisements: every sender has a
 //! channel carrying its link's share (`pd::ra_dynamic`), a lost delegation is announced once
@@ -15,11 +22,9 @@
 //! start so that a restart of the daemon does not briefly withdraw the router.
 
 use std::collections::HashMap;
-use std::fmt::Display;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use owr_board::Board;
-use owr_config::Config;
 use owr_net::dhcp6::{Dhcp6Event, Lease6};
 use owr_net::linux::dhcp::{DhcpClient, DhcpEvent};
 use owr_net::linux::dhcp6::Dhcp6Client;
@@ -29,12 +34,12 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
-use crate::lease::load_valid_lease6;
+use crate::NetdPlan;
+use crate::files::FilesError;
+use crate::lease::{forget_lease, forget_lease6, load_valid_lease6, save_lease, save_lease6};
+use crate::outcome::LeaseOutcome;
 use crate::pd::{PdAssignment, PdLink, assign, needs_advertising, ra_dynamic, ra_withdrawn};
-use crate::run::{
-    ApplyError, LeaseOutcome, Paths, on_dhcp_lease, on_dhcp_lost, on_dhcp6_lease, on_dhcp6_lost,
-    plans_for,
-};
+use crate::run::ApplyError;
 
 /// How long the tasks get to stop after a signal.
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -84,19 +89,13 @@ impl Advertisements {
     }
 }
 
-/// Run until SIGTERM, SIGINT or SIGHUP. `board` and `cfg` are the startup configuration; `reload`
-/// reads the current one for each lease event (on failure the startup one is used).
-pub async fn run<L, E>(
-    board: Board,
-    cfg: Config,
-    reload: L,
-    paths: &Paths,
-) -> Result<(), ApplyError>
+/// Run `netd` until SIGTERM, SIGINT or SIGHUP. Leases are kept in `lease_dir`; `notify` asks
+/// the applier to converge with them and gives its answer.
+pub async fn run<N, F>(netd: NetdPlan, lease_dir: &Path, notify: N) -> Result<(), ApplyError>
 where
-    L: Fn() -> Result<(Board, Config), E>,
-    E: Display,
+    N: Fn() -> F,
+    F: Future<Output = Result<LeaseOutcome, String>>,
 {
-    let netd = plans_for(&board, &cfg, paths)?.netd;
     let mut terminate = signal(SignalKind::terminate()).map_err(ApplyError::Signal)?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(ApplyError::Signal)?;
     let mut hangup = signal(SignalKind::hangup()).map_err(ApplyError::Signal)?;
@@ -111,7 +110,7 @@ where
     let restored = netd
         .dhcp6
         .as_ref()
-        .and_then(|c| load_valid_lease6(&paths.run_dir, &c.link, SystemTime::now()));
+        .and_then(|c| load_valid_lease6(lease_dir, &c.link, SystemTime::now()));
     let mut ads = Advertisements {
         senders: HashMap::new(),
         assigned: Vec::new(),
@@ -130,6 +129,9 @@ where
         ads.senders.insert(spec.link.clone(), tx);
         tasks.spawn(owr_net::linux::ra::run_dynamic(spec, rx, shutdown.clone()));
     }
+    // The links the leases belong to: the names of their files.
+    let link4 = netd.dhcp.as_ref().map(|c| c.link.clone());
+    let link6 = netd.dhcp6.as_ref().map(|c| c.link.clone());
     if let Some(spec) = netd.dhcp {
         tasks.spawn(DhcpClient::run(spec, events_tx, shutdown.clone()));
     } else {
@@ -144,7 +146,6 @@ where
         info!("no DHCP client and no router advertisements configured; idle");
     }
 
-    let startup = (board, cfg);
     loop {
         tokio::select! {
             _ = terminate.recv() => break,
@@ -153,9 +154,15 @@ where
                 info!("reload requested");
                 break;
             }
-            Some(event) = events.recv() => on_event(event, &startup, &reload, paths).await,
+            Some(event) = events.recv() => {
+                if let Some(link) = &link4 {
+                    on_event(event, lease_dir, link, &notify).await;
+                }
+            }
             Some(event) = events6.recv() => {
-                on_event6(event, &startup, &reload, paths, &mut ads).await;
+                if let Some(link) = &link6 {
+                    on_event6(event, lease_dir, link, &notify, &mut ads).await;
+                }
             }
         }
     }
@@ -171,20 +178,18 @@ where
     Ok(())
 }
 
-/// The current board and config, the startup ones when they cannot be read.
-fn current<L, E>(startup: &(Board, Config), reload: &L) -> (Board, Config)
+/// Tell the applier that the lease files changed; `true` when it converged with them. A
+/// lease that could not be written is not reported: the applier would converge without it.
+async fn report<N, F>(what: &str, written: Result<bool, FilesError>, notify: &N) -> bool
 where
-    L: Fn() -> Result<(Board, Config), E>,
-    E: Display,
+    N: Fn() -> F,
+    F: Future<Output = Result<LeaseOutcome, String>>,
 {
-    reload().unwrap_or_else(|e| {
-        warn!(error = %e, "reloading the configuration failed; using the one loaded at start");
-        startup.clone()
-    })
-}
-
-fn report(what: &str, result: Result<LeaseOutcome, ApplyError>) -> bool {
-    match result {
+    if let Err(e) = written {
+        error!(error = %e, "keeping the {what} failed");
+        return false;
+    }
+    match notify().await {
         Ok(outcome) => {
             info!(
                 net_actions = outcome.net_actions,
@@ -197,56 +202,51 @@ fn report(what: &str, result: Result<LeaseOutcome, ApplyError>) -> bool {
             true
         }
         Err(e) => {
-            error!(error = %e, "applying the {what} failed");
+            error!(error = %e, "the applier did not apply the {what}");
             false
         }
     }
 }
 
-async fn on_event<L, E>(event: DhcpEvent, startup: &(Board, Config), reload: &L, paths: &Paths)
+async fn on_event<N, F>(event: DhcpEvent, lease_dir: &Path, link: &str, notify: &N)
 where
-    L: Fn() -> Result<(Board, Config), E>,
-    E: Display,
+    N: Fn() -> F,
+    F: Future<Output = Result<LeaseOutcome, String>>,
 {
-    let (board, cfg) = current(startup, reload);
-    let result = match event {
+    match event {
         DhcpEvent::Bound(lease) | DhcpEvent::Renewed(lease) => {
             info!(addr = %lease.addr, lease_secs = lease.lease_secs, "DHCP lease");
-            on_dhcp_lease(&board, &cfg, lease, paths).await
+            report("lease", save_lease(lease_dir, link, &lease), notify).await;
         }
         DhcpEvent::Lost => {
             warn!("DHCP lease lost");
-            on_dhcp_lost(&board, &cfg, paths).await
+            report("lease loss", forget_lease(lease_dir, link), notify).await;
         }
-    };
-    report("lease", result);
+    }
 }
 
-async fn on_event6<L, E>(
+async fn on_event6<N, F>(
     event: Dhcp6Event,
-    startup: &(Board, Config),
-    reload: &L,
-    paths: &Paths,
+    lease_dir: &Path,
+    link: &str,
+    notify: &N,
     ads: &mut Advertisements,
 ) where
-    L: Fn() -> Result<(Board, Config), E>,
-    E: Display,
+    N: Fn() -> F,
+    F: Future<Output = Result<LeaseOutcome, String>>,
 {
-    let (board, cfg) = current(startup, reload);
     match event {
         Dhcp6Event::Bound(lease) | Dhcp6Event::Renewed(lease) => {
             info!(prefixes = ?lease.nets(), "delegated prefix");
             // The hosts are told once the router has the addresses.
-            if report(
-                "prefix lease",
-                on_dhcp6_lease(&board, &cfg, lease.clone(), paths).await,
-            ) {
+            let saved = save_lease6(lease_dir, link, &lease);
+            if report("prefix lease", saved, notify).await {
                 ads.delegated(&lease);
             }
         }
         Dhcp6Event::Lost => {
             warn!("delegated prefix lost");
-            report("prefix loss", on_dhcp6_lost(&board, &cfg, paths).await);
+            report("prefix loss", forget_lease6(lease_dir, link), notify).await;
             ads.withdrawn();
         }
     }

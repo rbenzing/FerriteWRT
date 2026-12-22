@@ -50,13 +50,20 @@ touching a router.
   defect above (the DNS list moved to `/run/ferritewrt/dns/`, which the profile grants as a
   directory), and both DHCP clients no longer follow a server into renewing every second
   (floors of 30 s). `odhcp6c` left the image. More generated-input tests (`owr-net`,
-  `owr-api`). Not seen yet: the new Linux test of the Landlock rule in CI, and an image
-  built without `odhcp6c`.
+  `owr-api`). **Privilege separation**: `owr-api` and `owr-netd` are confined and change
+  nothing themselves; the new applier service `owr-applyd` (`owr-apply serve`) installs the
+  settings the API staged and converges the network with the daemon's leases, one request
+  at a time (`docs/ARCHITECTURE.md`, "Who changes what"; limits in `SECURITY.md`). Not seen
+  yet: the Linux tests of all this (the applier behind its socket, the API and the network
+  daemon under their Landlock profiles, the Landlock rule of the DNS list), which no
+  machine has run before CI does, and an image built without `odhcp6c`.
 - **Waiting on the owner:** boot the v0.3.0 initramfs image on the Flint 2 with the
   checklist below; anything that fails is fixed and shipped as v0.3.1
   (`docs/VERSIONING.md`).
-- **Next work without hardware**: little is left that can be proven without a router. Confining
-  `owr-api` needs privilege separation first (ROADMAP, phase 2); the rest of the open list is
+- **Next work without hardware**: little is left that can be proven without a router. Of
+  the privilege separation, separate users for the confined daemons (or a check of who asks
+  on the control sockets) and routing the `owr` command through the applier can be built
+  here; confining the applier itself cannot (ROADMAP, phase 2). The rest of the open list is
   large (a Rust DHCP/DNS server) or hardware-bound; the image-build items left (busybox trim,
   no procd/ubus) were audited and wait for a router (ROADMAP).
 - **Housekeeping:** delete the dead tags `v0.1.0`/`v0.1.1` (no release behind them); add
@@ -77,6 +84,7 @@ touching a router.
 | HTTPS API (`owr-api`) | Tests incl. real TLS 1.2/1.3 handshakes that pin the cipher and key exchange policy (AES-256-GCM, hybrid `X25519MLKEM768` with classical fallback) and show that a P-256 certificate built the way earlier builds did still serves; CSRF/RBAC/rate-limit/audit behaviour; generated requests over every route (`tests/fuzz.rs`) for a client without a session, a viewer, an administrator session without the CSRF token and an administrator |
 | Web UI | Driven in Chromium via Playwright against the mock backend: setup wizard, dashboard, network, wireless pages |
 | Mapping + apply orchestration (`owr-apply`) | Snapshot tests for nft/hostapd/dnsmasq output; apply step order host-tested |
+| Applier (`owr-apply serve`) and privilege separation | Host tests: every refusal leaves the settings file as it was (missing, oversized, damaged, wrong board, no enabled administrator, not renderable); generated histories of staging and asking (proptest) show the stored settings change only by a commit of staged settings that pass every check and stay loadable; the wire format survives any bytes; a lease file past 64 KiB is ignored; the network daemon's plan reads back as it was written. The sandbox profiles are checked as data: only the API reaches the settings directory, nobody confined can create or replace a file of the applier, staging and leases are each writable by one profile. Written for Linux and **first run by CI**: the applier behind its real socket (settings cannot come over it, silent clients hold nobody up, two requests never run at once), the API's and the network daemon's own code under their profiles with Landlock enforced, the staged file being a link, a directory or a FIFO |
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
 | Cross-compilation | Every binary builds as a static-PIE executable for `aarch64-unknown-linux-musl` with no C toolchain; CI checks the ELF and starts each one under qemu-user (see "Binary hardening") |
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
@@ -167,11 +175,18 @@ Procedure details (U-Boot variables, addresses) are in [BUILD.md](BUILD.md).
    radios beaconing, the UI at https://192.168.8.1. Open the UI from a phone as well and note
    the browser and whether it loads.
    From v0.3.0 the WAN lease comes from `owr-netd`: `owr status` lists it running,
-   `/run/ferritewrt/lease-eth1.json` holds the lease, and `/run/ferritewrt/netd.json`
-   shows what it runs. With `network.lan.ipv6 = ula`, a LAN client should get an `fd..`
+   `/run/ferritewrt/netd/lease-eth1.json` holds the lease (`/run/ferritewrt/lease-eth1.json`
+   in v0.3.0), and `/run/ferritewrt/netd.json` shows what it runs.
+   On builds after v0.3.0, `owr-api` and `owr-netd` are confined and `owr status` lists the
+   applier `owr-applyd`. Check: the UI loads and a saved change takes effect (the journal of
+   `owr-applyd` says `settings installed`); the WAN gets its address after a lease (the
+   journal of `owr-netd` says `lease applied`); the journal has no
+   `sandbox owr-api:` or `sandbox owr-netd:` line naming a missing path, and no
+   `Permission denied` from either. If the UI does not come up, create
+   `/etc/ferritewrt/sandbox.off` from the rescue shell, reboot, and report the journal. With `network.lan.ipv6 = ula`, a LAN client should get an `fd..`
    address and the router's `fd..::1` as DNS server.
    With `network.wan.ipv6 = dhcpv6` on a line that delegates a prefix: `/run/ferritewrt/
-   lease6-eth1.json` (`lease6-pppoe-wan.json` on PPPoE) holds the delegation, `br-lan` has
+   netd/lease6-eth1.json` (`lease6-pppoe-wan.json` on PPPoE) holds the delegation, `br-lan` has
    `<prefix>::1/64`, `ip -6 route` has a default route from the ISP's advertisement, a LAN client
    gets a global address and the router as default gateway, and `ping -6` out works. The
    journal of `owr-netd` names the first thing that is missing (no Advertise, no

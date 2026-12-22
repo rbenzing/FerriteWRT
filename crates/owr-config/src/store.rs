@@ -43,6 +43,13 @@ enum Check<'a> {
     Board(&'a Board),
 }
 
+/// Whether a read may repair the file it reads (its permissions).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Touch {
+    Yes,
+    No,
+}
+
 impl Check<'_> {
     fn run(self, cfg: &Config) -> Result<(), ConfigError> {
         let result: Result<(), Vec<Issue>> = match self {
@@ -75,6 +82,16 @@ impl Store {
     /// Like [`Store::load`], but validates against `board` ([`Config::validate_against`]).
     pub fn load_for(&self, board: &Board) -> Result<Config, ConfigError> {
         self.load_checked(Check::Board(board))
+    }
+
+    /// Like [`Store::load_for`], but never touches the file: its permissions stay as they
+    /// are, and a config from an older schema is migrated in memory only. For a reader that
+    /// may not write the store (the management API in its sandbox).
+    pub fn read_for(&self, board: &Board) -> Result<Config, ConfigError> {
+        let text = self.read_text(Touch::No)?;
+        let (cfg, _migrated) = Config::parse_migrated(&text)?;
+        Check::Board(board).run(&cfg)?;
+        Ok(cfg)
     }
 
     /// Load the config, or if the file does not exist write board defaults and return
@@ -127,7 +144,7 @@ impl Store {
     }
 
     fn load_checked(&self, check: Check<'_>) -> Result<Config, ConfigError> {
-        let text = self.read_text()?;
+        let text = self.read_text(Touch::Yes)?;
         let (cfg, migrated) = Config::parse_migrated(&text)?;
         check.run(&cfg)?;
         if migrated {
@@ -141,13 +158,15 @@ impl Store {
     }
 
     /// Read the file (at most [`MAX_CONFIG_BYTES`]) into a zeroizing buffer.
-    fn read_text(&self) -> Result<Zeroizing<String>, ConfigError> {
+    fn read_text(&self, touch: Touch) -> Result<Zeroizing<String>, ConfigError> {
         let mut file = File::open(&self.path).map_err(|e| Self::io_error(&self.path, e))?;
         let meta = file.metadata().map_err(|e| Self::io_error(&self.path, e))?;
         if meta.len() > MAX_CONFIG_BYTES {
             return Err(Self::too_large(&self.path));
         }
-        restrict_permissions(&self.path, &file, &meta);
+        if touch == Touch::Yes {
+            restrict_permissions(&self.path, &file, &meta);
+        }
         let capacity = usize::try_from(meta.len()).unwrap_or(0).saturating_add(1);
         let mut text = Zeroizing::new(String::with_capacity(capacity));
         // The file may grow between the metadata call and the read; the limit still holds.

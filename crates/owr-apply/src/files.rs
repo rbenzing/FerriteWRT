@@ -4,12 +4,12 @@
 //! |---|---|---|
 //! | `hostapd-<phy>.conf` | hostapd | 0600 (passphrases; written by `owr-wifi`) |
 //! | `dnsmasq.conf` | dnsmasq | 0644 |
-//! | `netd.json` | `owr-apply netd` (read-only view; a change restarts the daemon) | 0644 |
+//! | `netd.json` | `owr-apply netd`: its whole plan ([`read_netd_plan`]; a change restarts the daemon) | 0644 |
 //! | `pppoe-wan.conf` | pppd, only on a `PPPoE` WAN (removed otherwise) | 0600 (password) |
 //! | `resolv.conf.ppp` | written by pppd (created empty here); dnsmasq `resolv-file` on `PPPoE` | 0644 |
 //! | `dns/resolv.conf.auto` | dnsmasq `resolv-file` (replaced by rename, so in a directory dnsmasq's sandbox grants as a whole) | 0644 |
 
-use std::io;
+use std::io::{self, Read as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +26,7 @@ use crate::{NetdPlan, Plans, PppoePlan};
 /// File name of the dnsmasq configuration inside the run directory.
 pub const DNSMASQ_CONF: &str = "dnsmasq.conf";
 /// File name of the network daemon plan inside the run directory.
-pub const NETD_PLAN: &str = "netd.json";
+pub use owr_common::paths::NETD_PLAN;
 /// The upstream resolver list inside the run directory.
 pub use owr_common::paths::RESOLV_AUTO;
 
@@ -72,6 +72,32 @@ pub fn netd_json(plan: &NetdPlan) -> Result<String, FilesError> {
     })?;
     text.push('\n');
     Ok(text)
+}
+
+/// A real `netd.json` is a few hundred bytes; nothing larger is read into memory.
+const MAX_NETD_PLAN_BYTES: u64 = 256 * 1024;
+
+/// Read the network daemon's plan as [`write_daemon_files`] wrote it, and check it the way
+/// the mapping does: the daemon runs what this returns and has nothing else to go by.
+pub fn read_netd_plan(path: &Path) -> io::Result<NetdPlan> {
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_NETD_PLAN_BYTES.saturating_add(1))
+        .read_to_string(&mut text)?;
+    parse_netd_plan(&text)
+}
+
+/// The plan in the text of a `netd.json`.
+pub fn parse_netd_plan(text: &str) -> io::Result<NetdPlan> {
+    let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidData, e);
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_NETD_PLAN_BYTES {
+        return Err(invalid(format!("larger than {MAX_NETD_PLAN_BYTES} bytes")));
+    }
+    let plan: NetdPlan = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    for ra in &plan.ra {
+        ra.validate().map_err(|e| invalid(e.to_string()))?;
+    }
+    Ok(plan)
 }
 
 /// pppd's options for a `PPPoE` WAN (0600: the password), or no file at all for any other

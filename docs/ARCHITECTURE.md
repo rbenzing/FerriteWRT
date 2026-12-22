@@ -62,8 +62,9 @@ scripts/openwrt-device-facts.sh  everything OpenWrt knows about one device, for 
 ```
 
 Dependency direction is strictly downward: the programs (`owr-cli`, `owr-api`, `owr-init`)
--> `owr-apply`, `owr-upgrade` -> `{fw,wifi,net,config}` -> `board` -> `common`. `owr-api`
-and `owr-cli` also use `owr-init` as a library, for the client side of its control socket.
+-> `owr-apply`, `owr-upgrade` -> `{fw,wifi,net,config}` -> `board` -> `common`. `owr-api`,
+`owr-cli` and `owr-apply` also use `owr-init` as a library, for the client side of its control
+socket and the names of its services.
 Domain crates (fw, wifi, net) do **not** depend on owr-config; they expose their own
 plan types and owr-apply does the mapping. A value that means the same thing in the settings
 and in a plan has one definition below both (the MAC address: `owr_common::mac::MacAddr`). This keeps each crate locally reasonable
@@ -121,11 +122,26 @@ mount proc/sys/dev/run -> mount overlay (`PARTLABEL=rootfs_data`, f2fs, created 
 boot and erased when other firmware left it; skipped when `/` is a RAM filesystem, i.e. the
 initramfs test image) -> load board +
 config -> start journal -> netlink uevent listener (coldplug) -> `owr-apply boot`
-(network, firewall, wifi, daemon configs) -> supervise services (hostapd per radio and
-dnsmasq, both confined by `owr-init --sandbox`; `owr-netd`; `owr-api`) with exponential
-backoff -> pet `/dev/watchdog`. Buttons/LEDs are driven from board roles. Shutdown:
+(network, firewall, wifi, daemon configs) -> supervise services (the applier `owr-applyd`;
+hostapd per radio, dnsmasq, `owr-netd` and `owr-api`, each confined by
+`owr-init --sandbox`) with exponential backoff -> pet `/dev/watchdog`. Buttons/LEDs are driven from board roles. Shutdown:
 SIGTERM services, sync, unmount, reboot/poweroff; a firmware upgrade is written at this
 point, after every service has stopped.
+
+Who changes what while the router runs:
+
+| Process | Reads from the network | May write | Changes the system |
+|---|---|---|---|
+| `owr-applyd` (`owr-apply serve`), not confined | nothing: three words on `/run/ferritewrt/apply.sock` | `config.toml`, the rendered daemon files | yes: network, firewall, sysctls; asks init for restarts |
+| `owr-api`, confined | HTTPS | `/etc/ferritewrt/tls`, `/etc/ferritewrt/audit`, `/run/ferritewrt/api`, `/run/ferritewrt/hostapd-cli` | no: stages settings and asks the applier (`commit`, `store`) |
+| `owr-netd`, confined | DHCP, DHCPv6, router solicitations | `/run/ferritewrt/netd` (its leases) | no: asks the applier (`leases`) |
+| dnsmasq, hostapd, pppd, confined | DNS and DHCP, Wi-Fi, PPPoE | their own state files | what their capabilities allow (pppd: its link) |
+
+A request to the applier carries no content. What it installs is the file in the API's
+directory, which it reads once and checks again itself; which leases it converges with are
+the files in the network daemon's directory. Requests are answered one at a time, so two
+changes never converge at once. Profiles: `crates/owr-init/src/sandbox.rs`; the applier:
+`crates/owr-apply/src/{applier,ipc,serve}.rs`; limits: `SECURITY.md`.
 
 ## Build/image
 

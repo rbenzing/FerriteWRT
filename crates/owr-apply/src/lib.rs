@@ -2,7 +2,9 @@
 //! [`owr_board::Board`] onto the domain plans of `owr-net`, `owr-fw` and `owr-wifi`,
 //! renders the configs of the kept daemons (dnsmasq, hostapd) and, on Linux ([`run`]),
 //! drives the appliers; [`daemon`] is the long-running network daemon (WAN `DHCPv4`
-//! client, IPv6 router advertisements).
+//! client, IPv6 router advertisements), and [`serve`] the applier: the one process that
+//! changes the settings and the system while the router runs ([`applier`] is what it does
+//! with a request, [`ipc`] how it is asked).
 //!
 //! [`build_plans`] is pure and deterministic: the same inputs always give equal [`Plans`],
 //! so applying twice is a no-op. Domain crates never see `owr-config`; the mapping lives
@@ -18,15 +20,21 @@ mod net;
 pub mod pd;
 pub mod pppoe;
 mod topology;
+mod untrusted;
 mod wifi;
 
+pub mod applier;
 #[cfg(target_os = "linux")]
 pub mod daemon;
 pub mod files;
+pub mod ipc;
 pub mod lease;
 pub mod netd;
+pub mod outcome;
 #[cfg(target_os = "linux")]
 pub mod run;
+#[cfg(target_os = "linux")]
+pub mod serve;
 pub mod steps;
 pub mod ula;
 

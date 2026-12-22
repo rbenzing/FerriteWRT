@@ -1791,3 +1791,37 @@ fn config_dir_is_private_and_loose_file_modes_are_tightened() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+/// The management API reads the store from inside a sandbox that may not write it:
+/// `read_for` gives what `load_for` gives and changes nothing, not even the permissions
+/// `load_for` would tighten.
+#[test]
+fn read_for_reads_what_load_for_reads_and_never_touches_the_file() {
+    let b = board();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().join("config.toml"));
+    assert!(matches!(
+        store.read_for(&b),
+        Err(ConfigError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(!store.path().exists(), "a missing file is not created");
+
+    let cfg = Config::defaults_for(&b);
+    store.save_for(&cfg, &b).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let before = std::fs::metadata(store.path()).unwrap();
+    assert_eq!(store.read_for(&b).unwrap(), cfg);
+    let after = std::fs::metadata(store.path()).unwrap();
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert_eq!(after.permissions(), before.permissions());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(store.load_for(&b).unwrap(), cfg);
+
+    // The same checks as load_for: a file the board cannot run is refused.
+    std::fs::write(store.path(), "schema = 1\n[network.wan]\nport = \"\"\n").unwrap();
+    assert!(matches!(store.read_for(&b), Err(ConfigError::Invalid(_))));
+}

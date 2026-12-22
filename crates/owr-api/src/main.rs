@@ -17,9 +17,6 @@ use tokio::net::TcpListener;
 
 const DEV_BIND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
 const SESSION_TTL: Duration = Duration::from_mins(30);
-/// Firmware upload directory below the run directory (production).
-#[cfg(target_os = "linux")]
-const UPLOAD_DIR: &str = "upgrade-upload";
 
 /// ferritewrt management API and web UI.
 #[derive(Debug, Parser)]
@@ -49,9 +46,6 @@ struct Args {
     /// init control socket [default: <run-dir>/init.sock].
     #[arg(long)]
     init_sock: Option<PathBuf>,
-    /// The nft binary [default: /usr/sbin/nft].
-    #[arg(long)]
-    nft: Option<PathBuf>,
     /// Board descriptor [default: /etc/ferritewrt/board.toml].
     #[arg(long)]
     board: Option<PathBuf>,
@@ -140,6 +134,55 @@ where
     }
 }
 
+/// How long a start waits for the settings file to appear.
+#[cfg(target_os = "linux")]
+const SETTINGS_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Run `load` until it no longer fails because the settings file does not exist, `pause`
+/// apart, for at most `patience`. On a first boot the API is started while `owr-apply boot`
+/// writes the default settings, and the API, confined, could not write them itself; every
+/// other error, and a file that never appears, is the caller's to deal with.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+async fn settings_when_present<T>(
+    mut load: impl FnMut() -> Result<T, owr_config::ConfigError>,
+    pause: Duration,
+    patience: Duration,
+) -> Result<T, owr_config::ConfigError> {
+    let started = tokio::time::Instant::now();
+    let mut said = false;
+    loop {
+        match load() {
+            Err(owr_config::ConfigError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound
+                    && started.elapsed() < patience =>
+            {
+                if !said {
+                    eprintln!("owr-api: no settings file yet; waiting for owr-apply to write it");
+                    said = true;
+                }
+                tokio::time::sleep(pause).await;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Create a directory of this process's own (0700) if it is not there. With the sandbox on,
+/// owr-init has made it before the start, and this process could not.
+#[cfg(target_os = "linux")]
+fn own_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    if dir.is_dir() {
+        return Ok(());
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("creating {}: {e}", dir.display()))
+}
+
 /// Bind the listen address, waiting for it while the system does not have it. With `pid_file`
 /// (production), write this process's id there once the TLS files load and the address is
 /// bound: owr-init's health check of the API, and what a boot waits for before it counts as
@@ -214,7 +257,7 @@ async fn run_dev(args: Args) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 async fn run_production(args: Args) -> Result<(), String> {
     use owr_api::real::{RealBackend, RealConfig};
-    use owr_common::paths::{API_PID, AUDIT_LOG, TLS_DIR};
+    use owr_common::paths::{API_DIR, API_PID, AUDIT_LOG, TLS_DIR, UPLOAD_DIR};
 
     let mut real = args
         .run_dir
@@ -222,25 +265,30 @@ async fn run_production(args: Args) -> Result<(), String> {
     if let Some(sock) = args.init_sock {
         real.init_sock = sock;
     }
-    if let Some(nft) = args.nft {
-        real.nft_bin = nft;
-    }
     if let Some(board) = args.board {
         real.board_path = board;
     }
     if let Some(config) = args.config {
         real.config_path = config;
     }
-    // Uploads live in RAM (tmpfs): drop whatever a previous run of the API left behind.
+    // This process's own directory for the pid file, staged settings and uploads.
+    own_dir(&real.run_dir.join(API_DIR))?;
+    // Uploads live in RAM (tmpfs): drop whatever a previous run of the API left behind,
+    // and settings that were staged and never confirmed.
     let upload_dir = real.run_dir.join(UPLOAD_DIR);
     let pid_file = real.run_dir.join(API_PID);
+    if let Err(e) = std::fs::remove_file(&real.staged)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(file = %real.staged.display(), error = %e, "removing staged settings failed");
+    }
     if let Err(e) = std::fs::remove_dir_all(&upload_dir)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(dir = %upload_dir.display(), error = %e, "removing old upgrade uploads failed");
     }
     let backend = RealBackend::new(real).map_err(|e| format!("loading the board: {e}"))?;
-    let info = backend.startup();
+    let info = settings_when_present(|| backend.startup(), ADDRESS_RETRY, SETTINGS_PATIENCE).await;
     let (lan_ip, hostname, port, session_ttl) = match &info {
         Ok(i) => (
             Some(i.lan_ipv4),
@@ -315,6 +363,61 @@ mod tests {
         assert!(!second.exists());
     }
 
+    fn missing() -> owr_config::ConfigError {
+        owr_config::ConfigError::Io {
+            path: PathBuf::from("config.toml"),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        }
+    }
+
+    /// On a first boot the settings file is written by `owr-apply boot` while the API
+    /// starts. The API waits for it and never writes it itself.
+    #[tokio::test]
+    async fn settings_that_are_not_there_yet_are_waited_for() {
+        let mut tries = 0;
+        let loaded = settings_when_present(
+            || {
+                tries += 1;
+                if tries < 4 { Err(missing()) } else { Ok(tries) }
+            },
+            Duration::from_millis(1),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(loaded.unwrap(), 4);
+    }
+
+    /// Settings that never appear, and settings that are there and broken, end the wait:
+    /// the caller falls back to listening everywhere so that they can be repaired.
+    #[tokio::test]
+    async fn the_wait_for_the_settings_ends() {
+        let mut tries = 0;
+        let never: Result<(), _> = settings_when_present(
+            || {
+                tries += 1;
+                Err(missing())
+            },
+            Duration::from_millis(5),
+            Duration::from_millis(40),
+        )
+        .await;
+        assert!(never.is_err());
+        assert!((2..=12).contains(&tries), "{tries}");
+
+        let mut tries = 0;
+        let broken: Result<(), _> = settings_when_present(
+            || {
+                tries += 1;
+                Err(owr_config::ConfigError::Invalid(Vec::new()))
+            },
+            Duration::from_millis(1),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(matches!(broken, Err(owr_config::ConfigError::Invalid(_))));
+        assert_eq!(tries, 1);
+    }
+
     /// 192.0.2.1 is reserved for documentation: no system has it.
     const MISSING: &str = "192.0.2.1:0";
 
@@ -385,8 +488,6 @@ mod tests {
             "/tmp/r",
             "--init-sock",
             "/tmp/r/i.sock",
-            "--nft",
-            "/bin/nft",
             "--tls-dir",
             "/tmp/tls",
         ])
@@ -394,6 +495,5 @@ mod tests {
         assert!(!a.dev);
         assert_eq!(a.run_dir.as_deref(), Some(Path::new("/tmp/r")));
         assert_eq!(a.init_sock.as_deref(), Some(Path::new("/tmp/r/i.sock")));
-        assert_eq!(a.nft.as_deref(), Some(Path::new("/bin/nft")));
     }
 }
