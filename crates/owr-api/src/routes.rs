@@ -480,11 +480,8 @@ async fn put_config(
     Extension(session): Extension<SessionView>,
     ApiJson(cfg): ApiJson<Value>,
 ) -> ApiResult {
+    // The save validates the document itself, against the settings it holds at that moment.
     detached(async move {
-        app.backend
-            .validate_config(cfg.clone())
-            .await
-            .map_err(|e| ApiError::validation(&e))?;
         let report = app.backend.save_config(cfg, &session.user.name).await?;
         Ok(ok(report))
     })

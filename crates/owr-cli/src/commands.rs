@@ -291,7 +291,7 @@ pub(crate) fn check(out: &mut dyn Write, env: &Env) -> Result<Exit, CliError> {
         .fw
         .zones
         .iter()
-        .map(|z| String::from(z.name.clone()))
+        .map(|z| z.name.to_string())
         .collect::<Vec<_>>()
         .join(", ");
     let enabled = cfg.wireless.radios.iter().filter(|r| r.enabled).count();

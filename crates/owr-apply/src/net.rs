@@ -8,7 +8,7 @@ use owr_config::{Config, LanIpv6, WanIpv6, WanProto};
 use owr_net::dhcp::dhcp_link_sysctls;
 use owr_net::dhcp6::Dhcp6ClientSpec;
 use owr_net::model::TABLE_MAIN;
-use owr_net::{AddrSpec, DhcpClientSpec, LinkSpec, MacAddr, NetPlan, RouteProto, RouteSpec};
+use owr_net::{AddrSpec, DhcpClientSpec, LinkSpec, NetPlan, RouteProto, RouteSpec};
 
 use crate::error::MapError;
 use crate::pd::PdLink;
@@ -68,7 +68,7 @@ fn physical(name: &str, mtu: Option<u16>, mac: Option<owr_config::MacAddr>) -> L
         name: name.to_owned(),
         up: true,
         mtu: mtu.map(u32::from),
-        mac: mac.map(|m| MacAddr(m.0)),
+        mac,
     }
 }
 

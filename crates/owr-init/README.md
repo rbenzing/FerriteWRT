@@ -80,7 +80,7 @@ board. None of this applies in failsafe. Clean shutdown writes `V` (magic close)
 
 ## Supervision
 Restart `never|on-failure|always`, backoff 500 ms x2 up to 30 s, SIGTERM then SIGKILL after
-`stop_timeout_ms` (5 s), then SIGKILL to the service's whole process group; crash loop (10
+the stop timeout (5 s; `stop_timeout_ms` in a service file), then SIGKILL to the service's whole process group; crash loop (10
 failures in 5 min) -> `failed`, never a reboot. A `restart = always` service that exits 0 within
 10 s of its start counts as a failure; a spawn failure of a `restart = never` service leaves it
 stopped. Children get `PATH=/usr/sbin:/usr/bin:/sbin:/bin` only, their own process group,

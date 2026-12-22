@@ -6,6 +6,31 @@ All notable changes to FerriteWRT are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- One MAC address type. `owr_common::mac::MacAddr` replaces the three definitions that
+  `owr-config`, `owr-net` and `owr-wifi` each had; they re-export it, so an address from the
+  settings goes into the network and Wi-Fi plans without a conversion. `owr-net` depends on
+  `owr-common` for it. A refused address in the settings is now reported as
+  `invalid MAC address "…": expected aa:bb:cc:dd:ee:ff`.
+- Saving the configuration (`PUT /api/v1/config`) validates the document once. The route used
+  to have it validated and then saved, and the save validates on its own, against the settings
+  stored at that moment. A refused document is answered as before (422 with the fields that
+  are wrong). When the stored settings cannot be read, the save reports that, also for a
+  document that is itself invalid. The save no longer copies the configuration and the apply
+  result on its way.
+- `owr-init` holds the times of a service as durations: the stop timeout, the run-time limit
+  of a oneshot, the restart backoff, the limit of `owr-apply boot` (`APPLY_TIMEOUT`) and the
+  failsafe button window (`BUTTON_WINDOW`). The keys of a service file are unchanged
+  (`stop_timeout_ms`, `timeout_ms`, `initial_ms`, `max_ms`: whole milliseconds). Starting a
+  service no longer copies its definition.
+- `atomic_write` removes its temporary file through a guard, so no way out of it leaves the
+  file behind; the two error paths that exist were already covered.
+
+### Fixed
+- `owr-net` read a MAC address with a sign in one part (`+a:bb:cc:dd:ee:ff`) as valid, which
+  the settings and the Wi-Fi plan refused. In the firmware that parser only reads the addresses
+  the kernel reports (sysfs), so no input from the settings reached it.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

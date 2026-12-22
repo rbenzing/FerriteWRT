@@ -1734,12 +1734,14 @@ async fn restore_rejects_backups_without_an_enabled_admin() {
 }
 
 /// Delegates to a [`MockBackend`] but parks `reboot` until released, to observe what
-/// happens to a backend call whose HTTP request goes away.
+/// happens to a backend call whose HTTP request goes away, and counts the documents it is
+/// asked to validate without saving.
 struct GatedBackend {
     inner: Arc<MockBackend>,
     entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     release: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     done: std::sync::atomic::AtomicBool,
+    validations: std::sync::atomic::AtomicU32,
 }
 
 type Bf<'a, T> = owr_api::BoxFuture<'a, owr_api::BackendResult<T>>;
@@ -1758,6 +1760,8 @@ impl SystemBackend for GatedBackend {
         &self,
         cfg: Value,
     ) -> owr_api::BoxFuture<'_, Result<(), owr_api::dto::ValidationErrors>> {
+        self.validations
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.validate_config(cfg)
     }
     fn save_config<'a>(&'a self, cfg: Value, actor: &'a str) -> Bf<'a, owr_api::dto::ApplyReport> {
@@ -1862,6 +1866,7 @@ async fn backend_call_survives_a_cancelled_request_and_is_audited_as_aborted() {
         entered: std::sync::Mutex::new(Some(entered_tx)),
         release: tokio::sync::Mutex::new(Some(release_rx)),
         done: std::sync::atomic::AtomicBool::new(false),
+        validations: std::sync::atomic::AtomicU32::new(0),
     });
     let audit_path = dir.path().join("audit.log");
     let cfg = ServerConfig {
@@ -1914,4 +1919,59 @@ async fn backend_call_survives_a_cancelled_request_and_is_audited_as_aborted() {
         .unwrap();
     assert_eq!(line["actor"], "admin");
     assert_eq!(line["path"], "/api/v1/system/reboot");
+}
+
+/// Saving validates the document inside the backend, against the settings it holds at that
+/// moment. The route must not have the whole document validated a second time on the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn put_config_has_the_document_validated_once_by_the_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockBackend::new());
+    add_user(&mock, "admin", Role::Admin).await;
+    let counted = Arc::new(GatedBackend {
+        inner: mock,
+        entered: std::sync::Mutex::new(None),
+        release: tokio::sync::Mutex::new(None),
+        done: std::sync::atomic::AtomicBool::new(false),
+        validations: std::sync::atomic::AtomicU32::new(0),
+    });
+    let app = router(&ServerConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        tls: None,
+        session_ttl: Duration::from_mins(30),
+        backend: counted.clone(),
+        ui_enabled: false,
+        ui_dir: None,
+        audit_log_path: dir.path().join("audit.log"),
+        upload_dir: dir.path().join("upload"),
+    });
+    let a = login(&app, "admin").await;
+    let validations = || {
+        counted
+            .validations
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+
+    let mut cfg = get(&app, "/api/v1/config", Some(&a)).await.json()["data"].clone();
+    cfg["system"]["hostname"] = json!("flint2");
+    let r = call(&app, Method::PUT, "/api/v1/config", Some(cfg.clone()), &a).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["data"]["changed"], true);
+    assert_eq!(validations(), 0, "a save validates on its own");
+
+    // A document the save refuses is still answered with the fields that are wrong.
+    cfg["system"]["hostname"] = json!("not a hostname");
+    let r = call(&app, Method::PUT, "/api/v1/config", Some(cfg.clone()), &a).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text());
+    assert_eq!(r.error_code(), "validation_failed");
+    assert_eq!(
+        r.json()["error"]["details"]["errors"][0]["path"],
+        "system.hostname"
+    );
+    assert_eq!(validations(), 0);
+
+    // The validate endpoint is the one place that asks for a check without a save.
+    let r = call(&app, Method::POST, "/api/v1/config/validate", Some(cfg), &a).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(validations(), 1);
 }

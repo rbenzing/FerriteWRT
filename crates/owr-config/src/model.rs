@@ -4,10 +4,11 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use ipnet::{IpNet, Ipv4Net};
+use owr_common::mac::MacAddr;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::types::{MacAddr, PortRange, Secret, duration_str};
+use crate::types::{PortRange, Secret, duration_str};
 
 /// The schema version this build reads and writes.
 pub const CURRENT_SCHEMA: u32 = 1;

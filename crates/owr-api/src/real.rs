@@ -601,18 +601,20 @@ impl RealBackend {
         label: &str,
     ) -> BackendResult<ApplyReport> {
         let (store, board) = (self.store.clone(), Arc::clone(&self.board));
-        let saved = {
-            let cfg = cfg.clone();
-            blocking(move || store.save_for(&cfg, &board).map_err(save_error)).await?
-        };
+        let (saved, cfg) = blocking(move || {
+            let saved = store.save_for(&cfg, &board).map_err(save_error)?;
+            Ok((saved, cfg))
+        })
+        .await?;
         let applied = self.applier.apply(&self.board, &cfg).await;
-        let (outcome, failure) = match applied {
-            Ok(outcome) => (Some(outcome), None),
-            Err(e) => (e.partial_outcome().cloned(), Some(e)),
+        let outcome = match &applied {
+            Ok(outcome) => Some(outcome),
+            Err(e) => e.partial_outcome(),
         };
         let label = (saved == Outcome::Written).then_some(label);
-        let summary = summarize(label, &outcome.clone().unwrap_or_default());
-        if let Some(outcome) = &outcome {
+        let nothing = ApplyOutcome::default();
+        let summary = summarize(label, outcome.unwrap_or(&nothing));
+        if let Some(outcome) = outcome {
             warnings.extend(outcome.warnings.iter().cloned());
             let names = daemons_to_restart(outcome);
             if !names.is_empty() {
@@ -621,7 +623,7 @@ impl RealBackend {
                 warnings.extend(restart);
             }
         }
-        if let Some(e) = failure {
+        if let Err(e) = &applied {
             error!(error = %e, "applying the configuration failed");
             return Err(BackendError::Internal(format!(
                 "applying the saved configuration failed (changed before the failure: {})",
@@ -715,7 +717,7 @@ impl SystemBackend for RealBackend {
             if had_users && new.users != stored.users {
                 warnings.push("the users section is managed via /users and was ignored".to_owned());
             }
-            new.users.clone_from(&stored.users);
+            new.users = stored.users;
             info!(actor, "saving configuration");
             self.persist_and_apply(new, warnings, "configuration saved")
                 .await

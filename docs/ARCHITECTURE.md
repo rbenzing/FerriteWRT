@@ -34,7 +34,7 @@ Adding a router is described in [PORTING.md](PORTING.md).
 
 ```
 crates/
-  owr-common   atomic file writes, well-known paths                                 (pure)
+  owr-common   atomic file writes, well-known paths, time text, the MAC address type (pure)
   owr-board    board descriptor schema (boards/*.toml), loader, validation          (pure)
   owr-config   typed system config, defaults derived from board, atomic store       (pure)
   owr-fw       firewall domain model -> nft ruleset text; applier (nft -f)          (pure + linux)
@@ -62,7 +62,8 @@ Dependency direction is strictly downward: the programs (`owr-cli`, `owr-api`, `
 -> `owr-apply`, `owr-upgrade` -> `{fw,wifi,net,config}` -> `board` -> `common`. `owr-api`
 and `owr-cli` also use `owr-init` as a library, for the client side of its control socket.
 Domain crates (fw, wifi, net) do **not** depend on owr-config; they expose their own
-plan types and owr-apply does the mapping. This keeps each crate locally reasonable
+plan types and owr-apply does the mapping. A value that means the same thing in the settings
+and in a plan has one definition below both (the MAC address: `owr_common::mac::MacAddr`). This keeps each crate locally reasonable
 and independently testable.
 
 ## Non-negotiable engineering rules

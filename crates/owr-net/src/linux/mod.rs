@@ -9,6 +9,8 @@ pub mod dhcp6;
 mod observe;
 pub mod ra;
 pub mod sysfs;
+#[cfg(test)]
+mod testnet;
 
 use std::time::Duration;
 

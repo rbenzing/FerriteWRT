@@ -2,12 +2,11 @@
 //!
 //! Pure data plus [`NetPlan::validate`]. Nothing here touches the system.
 
-use std::fmt;
 use std::net::IpAddr;
-use std::str::FromStr;
 
 use ipnet::IpNet;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+pub use owr_common::mac::{MacAddr, MacParseError};
+use serde::{Deserialize, Serialize};
 
 /// Linux `IFNAMSIZ` minus the trailing NUL.
 pub const IFNAME_MAX: usize = 15;
@@ -15,68 +14,6 @@ pub const IFNAME_MAX: usize = 15;
 pub const TABLE_MAIN: u32 = 254;
 /// Longest accepted sysctl value.
 const SYSCTL_VALUE_MAX: usize = 256;
-
-/// A 48-bit Ethernet hardware address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MacAddr(pub [u8; 6]);
-
-/// Error parsing a [`MacAddr`] from text.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid MAC address {0:?}: expected aa:bb:cc:dd:ee:ff")]
-pub struct MacParseError(String);
-
-impl MacAddr {
-    /// The raw octets.
-    pub fn octets(&self) -> [u8; 6] {
-        self.0
-    }
-}
-
-impl fmt::Display for MacAddr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, byte) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str(":")?;
-            }
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl FromStr for MacAddr {
-    type Err = MacParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let err = || MacParseError(s.to_owned());
-        let mut out = [0u8; 6];
-        let mut parts = s.split(':');
-        for slot in &mut out {
-            let part = parts.next().ok_or_else(err)?;
-            if part.len() != 2 {
-                return Err(err());
-            }
-            *slot = u8::from_str_radix(part, 16).map_err(|_| err())?;
-        }
-        if parts.next().is_some() {
-            return Err(err());
-        }
-        Ok(Self(out))
-    }
-}
-
-impl Serialize for MacAddr {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for MacAddr {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        s.parse().map_err(serde::de::Error::custom)
-    }
-}
 
 /// A link (network device) that should exist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

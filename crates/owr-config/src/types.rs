@@ -1,5 +1,5 @@
-//! Small value types shared by the config model: secrets, MAC addresses, port ranges and
-//! the duration codec (`owr_common::time`).
+//! Small value types shared by the config model: secrets, port ranges and the duration codec
+//! (`owr_common::time`). The MAC address is `owr_common::mac::MacAddr`, the type the plans use.
 
 use std::fmt;
 use std::str::FromStr;
@@ -73,74 +73,6 @@ impl From<String> for Secret {
 impl From<&str> for Secret {
     fn from(s: &str) -> Self {
         Self(s.to_owned())
-    }
-}
-
-/// An Ethernet MAC address, written `aa:bb:cc:dd:ee:ff` (lowercase on output).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MacAddr(pub [u8; 6]);
-
-impl MacAddr {
-    /// Group (multicast/broadcast) bit set.
-    pub fn is_multicast(&self) -> bool {
-        self.0.first().is_some_and(|b| b & 1 == 1)
-    }
-
-    /// All-zero address.
-    pub fn is_zero(&self) -> bool {
-        self.0 == [0; 6]
-    }
-}
-
-impl fmt::Display for MacAddr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, byte) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str(":")?;
-            }
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl FromStr for MacAddr {
-    type Err = ParseError;
-
-    fn from_str(s: &str) -> Result<Self, ParseError> {
-        let err = || {
-            ParseError::new(format!(
-                "invalid MAC address '{s}', expected aa:bb:cc:dd:ee:ff"
-            ))
-        };
-        let mut bytes = [0u8; 6];
-        let mut count = 0usize;
-        for part in s.split(':') {
-            let slot = bytes.get_mut(count).ok_or_else(err)?;
-            if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(err());
-            }
-            *slot = u8::from_str_radix(part, 16).map_err(|_| err())?;
-            count = count.saturating_add(1);
-        }
-        if count == 6 {
-            Ok(Self(bytes))
-        } else {
-            Err(err())
-        }
-    }
-}
-
-impl Serialize for MacAddr {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for MacAddr {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        s.parse().map_err(serde::de::Error::custom)
     }
 }
 

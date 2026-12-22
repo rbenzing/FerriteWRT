@@ -1073,24 +1073,6 @@ fn port_range_serde_forms() {
     assert!(!PortRange { start: 5, end: 8 }.overlaps(&PortRange { start: 9, end: 12 }));
 }
 
-#[test]
-fn mac_addresses_parse_strictly_and_print_lowercase() {
-    let m: MacAddr = "AA:bb:0C:dd:ee:01".parse().unwrap();
-    assert_eq!(m.to_string(), "aa:bb:0c:dd:ee:01");
-    assert!(!m.is_multicast() && !m.is_zero());
-    for bad in [
-        "",
-        "aa:bb:cc:dd:ee",
-        "aa:bb:cc:dd:ee:ff:00",
-        "aa-bb-cc-dd-ee-ff",
-        "aa:bb:cc:dd:ee:f",
-        "+a:bb:cc:dd:ee:ff",
-        "gg:bb:cc:dd:ee:ff",
-    ] {
-        assert!(bad.parse::<MacAddr>().is_err(), "{bad:?}");
-    }
-}
-
 proptest! {
     #[test]
     fn port_range_display_parse_round_trip(a in 1u16..=65535, b in 1u16..=65535) {

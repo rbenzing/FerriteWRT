@@ -32,6 +32,10 @@ touching a router.
   running only once the management API listens, and is overdue after 240 s instead of 120 s;
   `owr-api` waits for the LAN address instead of exiting when it is started before the
   network is configured.
+- **On `main` since v0.3.0** (see `CHANGELOG.md` `[Unreleased]`): no new function. One MAC
+  address type in `owr-common` for the settings and both plans (`owr-net` no longer reads a
+  signed part such as `+a` as valid); a configuration save validates the document once;
+  `owr-init` holds service times as durations (service file keys unchanged).
 - **Waiting on the owner:** boot the v0.3.0 initramfs image on the Flint 2 with the
   checklist below; anything that fails is fixed and shipped as v0.3.1
   (`docs/VERSIONING.md`).
