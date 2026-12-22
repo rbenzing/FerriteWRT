@@ -36,7 +36,7 @@ Done in v0.3.0-rc.2 (pre-release), untested on hardware:
   `pppoe-wan`; owr-init runs pppd confined (`pppoe-wan`), the ISP's DNS servers reach
   dnsmasq through `/etc/ppp/resolv.conf`. IPv6 over it is WAN IPv6 below.
 
-Done on `main` since v0.3.0-rc.2:
+Done in v0.3.0 since v0.3.0-rc.2, untested on hardware:
 - Position-independent Rust binaries: static-PIE through `build/pie/rust-lld` in the CI cross
   job and the image build, checked by `scripts/check-binaries.sh` (ELF, no needed libraries,
   hardening) and started under qemu-user. Not run on the router yet.

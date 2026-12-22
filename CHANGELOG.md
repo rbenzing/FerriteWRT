@@ -6,6 +6,8 @@ All notable changes to FerriteWRT are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added
 - Position-independent router binaries: the aarch64 Rust binaries are static-PIE (ASLR for the
   executable itself, still no dynamic dependencies). rustc links this target as a fixed-address

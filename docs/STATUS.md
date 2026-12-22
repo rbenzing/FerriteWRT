@@ -1,15 +1,18 @@
-# Project status (2026-12-18)
+# Project status (2026-12-22)
 
 Where FerriteWRT stands and what the next hardware session must do. Read this before
 touching a router.
 
 ## Resume here
-- **Released:** v0.2.1 (latest stable) and **v0.3.0-rc.2** (GitHub pre-release, the image
-  for the first hardware boot: signed upgrades, confined daemons, the Rust network daemon,
-  PPPoE, WAN IPv6 with DHCPv6 prefix delegation). Its downloads were checked with
-  `owr release verify` and `owr upgrade --check` (the signature, every hash, and "FerriteWRT
-  0.3.0-rc.2 for glinet_gl-mt6000"). v0.3.0-rc.1 is the earlier pre-release.
-- **On `main` since rc.2** (see `CHANGELOG.md` `[Unreleased]`): the router binaries are
+- **Released:** **v0.3.0** (tagged 2026-12-22; the release workflow builds and publishes the
+  images): signed upgrades, confined daemons, the Rust network daemon, PPPoE, WAN IPv6 with
+  DHCPv6 prefix delegation, and what is listed under "since rc.2" below. It was tagged
+  without a boot on a router: no v0.3.0 build, the release candidates included, has run on
+  hardware, and its downloads have not been checked with `owr release verify` yet. v0.2.1 is
+  the stable release before it. v0.3.0-rc.1 and -rc.2 are the pre-releases; the downloads of
+  rc.2 were checked with `owr release verify` and `owr upgrade --check` (the signature, every
+  hash, and "FerriteWRT 0.3.0-rc.2 for glinet_gl-mt6000").
+- **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
   kernel build tree, so a manifest no longer says `"kernel": "unknown"` (rc.2's does); the
@@ -29,9 +32,9 @@ touching a router.
   running only once the management API listens, and is overdue after 240 s instead of 120 s;
   `owr-api` waits for the LAN address instead of exiting when it is started before the
   network is configured.
-- **Waiting on the owner:** boot the v0.3.0-rc.2 initramfs image on the Flint 2 with the
-  checklist below. If it works, release v0.3.0 (`docs/VERSIONING.md`); anything that
-  fails is fixed and shipped as the next `-rc.N`.
+- **Waiting on the owner:** boot the v0.3.0 initramfs image on the Flint 2 with the
+  checklist below; anything that fails is fixed and shipped as v0.3.1
+  (`docs/VERSIONING.md`).
 - **Next work without hardware**: little is left that can be proven without a router. Confining
   `owr-api` needs privilege separation first (ROADMAP, phase 2); the rest of the open list is
   large (a Rust DHCP/DNS server) or hardware-bound; the image-build items left (busybox trim,
@@ -57,7 +60,7 @@ touching a router.
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
 | Cross-compilation | Every binary builds as a static-PIE executable for `aarch64-unknown-linux-musl` with no C toolchain; CI checks the ELF and starts each one under qemu-user (see "Binary hardening") |
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
-| Releases | v0.2.0, v0.2.1 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. Boot v0.3.0-rc.2 first (see below); v0.3.0 is tagged once it works |
+| Releases | v0.2.0, v0.2.1 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. v0.3.0 is tagged without a hardware boot, and its run is the first of the workflow with pinned actions and an uncached signing tool: boot its initramfs image first (see below) |
 | Dependency policy | `cargo deny check` clean: no C/asm crates, permissive licenses, no advisories |
 
 Linux-only code paths are exercised by `scripts/linux-tests.sh` (builds the test
