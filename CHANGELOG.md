@@ -12,9 +12,15 @@ All notable changes to FerriteWRT are recorded here. The format follows
   `docs/BUILD.md`). Dependabot proposes a newer commit every week, which is how kernel point
   releases reach the firmware; on such a pull request CI reports the kernel change as a notice
   (for example `kernel 6.18.60 -> 6.18.68`). `scripts/openwrt-pin.sh` prints the pinned commit,
-  the tree's URL and the kernel version a checkout builds. The pinned commit itself is
-  unchanged (`c1bd42c934`, kernel 6.18.60). A build from a source archive (no git history)
-  now needs `--openwrt-rev`. `docs/BUILD.md`, "The pinned OpenWrt tree".
+  the tree's URL and the kernel version a checkout builds. A build from a source archive (no
+  git history) now needs `--openwrt-rev`. `docs/BUILD.md`, "The pinned OpenWrt tree".
+- Kernel 6.18.68 (was 6.18.60). The pinned OpenWrt commit moved from `c1bd42c934` to
+  `c6e8112eb4`, the first update merged from Dependabot: 1541 commits, among them changes to
+  the Wi-Fi driver stack (the `mac80211` patches) and to the MediaTek boot loader packages.
+  No image has been built from this pin yet (CI checks the board configs only).
+- Dependency updates merged from Dependabot: `tracing` 0.1.45 with `tracing-attributes`
+  0.1.32, `tracing-subscriber` 0.3.24 and `x509-cert` 0.3.2; in the release workflow,
+  `softprops/action-gh-release` 3.1.0 (pinned by commit).
 - One MAC address type. `owr_common::mac::MacAddr` replaces the three definitions that
   `owr-config`, `owr-net` and `owr-wifi` each had; they re-export it, so an address from the
   settings goes into the network and Wi-Fi plans without a conversion. `owr-net` depends on

@@ -4,14 +4,12 @@ Where FerriteWRT stands and what the next hardware session must do. Read this be
 touching a router.
 
 ## Resume here
-- **Released:** **v0.3.0** (tagged 2026-12-22; the release workflow builds and publishes the
-  images): signed upgrades, confined daemons, the Rust network daemon, PPPoE, WAN IPv6 with
+- **Released:** **v0.3.0** (tagged and published 2026-12-22 by the release workflow): signed upgrades, confined daemons, the Rust network daemon, PPPoE, WAN IPv6 with
   DHCPv6 prefix delegation, and what is listed under "since rc.2" below. It was tagged
   without a boot on a router: no v0.3.0 build, the release candidates included, has run on
-  hardware, and its downloads have not been checked with `owr release verify` yet. v0.2.1 is
-  the stable release before it. v0.3.0-rc.1 and -rc.2 are the pre-releases; the downloads of
-  rc.2 were checked with `owr release verify` and `owr upgrade --check` (the signature, every
-  hash, and "FerriteWRT 0.3.0-rc.2 for glinet_gl-mt6000").
+  hardware. Its downloads were checked with `owr release verify` and `owr upgrade --check`
+  (the signature, every hash, and "FerriteWRT 0.3.0 for glinet_gl-mt6000"), as those of rc.2
+  were. v0.2.1 is the stable release before it. v0.3.0-rc.1 and -rc.2 are the pre-releases.
 - **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
@@ -37,10 +35,13 @@ touching a router.
   signed part such as `+a` as valid); a configuration save validates the document once;
   `owr-init` holds service times as durations (service file keys unchanged). The OpenWrt
   commit is pinned as the submodule pointer `upstream/openwrt`, which Dependabot proposes to
-  move every week (`docs/BUILD.md`, "The pinned OpenWrt tree"); the pin itself is unchanged
-  (kernel 6.18.60, eight point releases behind OpenWrt `main` on 2026-12-22). Not seen yet:
-  a Dependabot pull request for it, and with it the CI notice that names the kernel change
-  (the scripts behind it were run by hand against the real tree).
+  move every week (`docs/BUILD.md`, "The pinned OpenWrt tree"). Its first pull request is
+  merged: the pin moved from `c1bd42c934` to `c6e8112eb4`, which is kernel 6.18.60 to
+  6.18.68 (CI named that change as a notice on the pull request) and 1541 OpenWrt commits in
+  all, among them changes to the Wi-Fi driver stack (the `mac80211` patches) and to the
+  MediaTek boot loader packages. **No image has been built from the new pin**: CI proved only
+  that the board's config survives it. Before the next release: a dry run of the release
+  workflow, then a boot on a router (`docs/BUILD.md`).
 - **Waiting on the owner:** boot the v0.3.0 initramfs image on the Flint 2 with the
   checklist below; anything that fails is fixed and shipped as v0.3.1
   (`docs/VERSIONING.md`).
@@ -69,7 +70,7 @@ touching a router.
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
 | Cross-compilation | Every binary builds as a static-PIE executable for `aarch64-unknown-linux-musl` with no C toolchain; CI checks the ELF and starts each one under qemu-user (see "Binary hardening") |
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
-| Releases | v0.2.0, v0.2.1 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. v0.3.0 is tagged without a hardware boot, and its run is the first of the workflow with pinned actions and an uncached signing tool: boot its initramfs image first (see below) |
+| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot: boot its initramfs image first (see below) |
 | Dependency policy | `cargo deny check` clean: no C/asm crates, permissive licenses, no advisories |
 
 Linux-only code paths are exercised by `scripts/linux-tests.sh` (builds the test
