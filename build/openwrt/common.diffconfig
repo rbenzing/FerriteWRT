@@ -86,6 +86,14 @@ CONFIG_BUSYBOX_CONFIG_SETSID=y
 # OpenWrt's gpio-button-hotplug is a default on most targets and would bind the same
 # gpio-keys node that owr-init reads through evdev, so it is removed everywhere.
 # CONFIG_PACKAGE_kmod-gpio-button-hotplug is not set
+# OpenWrt's web server and RPC daemon: owr-api replaces both. Nothing selects them at the
+# pinned commit (they are no default package of any target, and LuCI, which pulls them,
+# lives in a feed that is not used). Listed so that the build fails if a board or a
+# dependency ever selects one. The uhttpd of the pinned tree is from before the fix for
+# GHSA-788h-w5m4-j5xv (memory corruption in uhttpd-mod-ubus, reachable before login).
+# CONFIG_PACKAGE_uhttpd is not set
+# CONFIG_PACKAGE_uhttpd-mod-ubus is not set
+# CONFIG_PACKAGE_rpcd is not set
 #
 # NOT removable at package level (so deliberately absent from this file):
 #   procd, netifd, ubus, ubusd, ubox, fstools, fwtool, jsonfilter, ucode*

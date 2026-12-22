@@ -31,6 +31,12 @@ All notable changes to FerriteWRT are recorded here. The format follows
   description identical. Run with Claude Code; not run with Codex or Gemini CLI yet.
 
 ### Changed
+- The image build now fails if anything selects `uhttpd`, `uhttpd-mod-ubus` or `rpcd`
+  (`build/openwrt/common.diffconfig`). They were never part of an image: `owr-api` is the web
+  server, and nothing selects them at the pinned OpenWrt commit. The rule keeps a later board
+  file or dependency from adding them unnoticed. FerriteWRT is therefore not affected by
+  GHSA-788h-w5m4-j5xv (memory corruption in `uhttpd-mod-ubus`, reachable before login). The image
+  contents do not change.
 - First boot over other firmware (`owr-init`). The data partition (`rootfs_data`) is treated as
   the firmware's own. Before, a partition that held anything but a blank or the expected
   filesystem was refused, which left a router flashed over other firmware in failsafe at every
