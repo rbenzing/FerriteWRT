@@ -6,7 +6,7 @@ expression: plans(&defaults()).dnsmasq_conf
 domain-needed
 bogus-priv
 localise-queries
-resolv-file=/run/ferritewrt/resolv.conf.auto
+resolv-file=/run/ferritewrt/dns/resolv.conf.auto
 local=/lan/
 domain=lan
 expand-hosts

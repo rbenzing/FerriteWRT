@@ -2,9 +2,10 @@
 //!
 //! The DHCP client reports a lease once; `owr-net` converges addresses and routes to the
 //! plan, so a later `run::apply_all` that did not know the lease would remove its
-//! address and routes again. `on_dhcp_lease` therefore stores the last lease as JSON in
-//! `<run_dir>/lease-<link>.json` (0600, tmpfs: it never outlives a reboot) and `apply_all`
-//! merges it back into the network plan while it has not expired.
+//! address and routes again. The network daemon therefore stores the last lease as JSON in
+//! its own directory, `<run_dir>/netd/lease-<link>.json` (0600, tmpfs: it never outlives a
+//! reboot), and `apply_all` and `apply_leases` merge it back into the network plan while it
+//! has not expired. The functions here take that directory.
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr};
@@ -20,9 +21,12 @@ use tracing::{info, warn};
 use crate::dnsmasq::check_token;
 use crate::files::{FilesError, write_resolv};
 use crate::pd::{PdLink, merge_lease6};
+use crate::untrusted::{ReadError, read_bounded};
 
 /// Mode of the persisted lease (server addresses, domain).
 const LEASE_MODE: u32 = 0o600;
+/// A lease is a few hundred bytes of JSON; nothing larger is read into memory.
+pub const MAX_LEASE_BYTES: u64 = 64 * 1024;
 
 /// Where the lease of `link` is persisted.
 pub fn lease_path(run_dir: &Path, link: &str) -> PathBuf {
@@ -71,6 +75,21 @@ pub fn forget_lease(run_dir: &Path, link: &str) -> Result<bool, FilesError> {
     }
 }
 
+/// The bytes of a persisted lease, read the guarded way ([`read_bounded`]): the directory
+/// belongs to the network daemon, and the applier reads it unconfined. `None` when there is
+/// no file, and, with a warning, when what is there is not a lease-sized regular file.
+fn read_persisted(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    match read_bounded(path, MAX_LEASE_BYTES, &mut bytes) {
+        Ok(()) => Some(bytes),
+        Err(ReadError::Missing) => None,
+        Err(e) => {
+            warn!(path = %path.display(), error = %e, "cannot read the persisted lease; ignoring it");
+            None
+        }
+    }
+}
+
 /// Whether the lease has run out at `now`. An infinite lease never expires; a lease whose
 /// end cannot be represented is treated as expired.
 pub fn is_expired(lease: &Lease, now: SystemTime) -> bool {
@@ -89,14 +108,7 @@ pub fn load_valid_lease(run_dir: &Path, link: &str, now: SystemTime) -> Option<L
         return None;
     }
     let path = lease_path(run_dir, link);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return None,
-        Err(e) => {
-            warn!(path = %path.display(), error = %e, "cannot read the persisted lease; ignoring it");
-            return None;
-        }
-    };
+    let bytes = read_persisted(&path)?;
     let lease: Lease = match serde_json::from_slice(&bytes) {
         Ok(lease) => lease,
         Err(e) => {
@@ -206,14 +218,7 @@ pub fn load_valid_lease6(run_dir: &Path, link: &str, now: SystemTime) -> Option<
         return None;
     }
     let path = lease6_path(run_dir, link);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return None,
-        Err(e) => {
-            warn!(path = %path.display(), error = %e, "cannot read the persisted prefix lease; ignoring it");
-            return None;
-        }
-    };
+    let bytes = read_persisted(&path)?;
     let lease: Lease6 = match serde_json::from_slice(&bytes) {
         Ok(lease) => lease,
         Err(e) => {

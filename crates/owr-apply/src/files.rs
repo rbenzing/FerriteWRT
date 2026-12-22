@@ -4,16 +4,16 @@
 //! |---|---|---|
 //! | `hostapd-<phy>.conf` | hostapd | 0600 (passphrases; written by `owr-wifi`) |
 //! | `dnsmasq.conf` | dnsmasq | 0644 |
-//! | `netd.json` | `owr-apply netd` (read-only view; a change restarts the daemon) | 0644 |
+//! | `netd.json` | `owr-apply netd`: its whole plan ([`read_netd_plan`]; a change restarts the daemon) | 0644 |
 //! | `pppoe-wan.conf` | pppd, only on a `PPPoE` WAN (removed otherwise) | 0600 (password) |
 //! | `resolv.conf.ppp` | written by pppd (created empty here); dnsmasq `resolv-file` on `PPPoE` | 0644 |
-//! | `resolv.conf.auto` | dnsmasq `resolv-file` | 0644 |
+//! | `dns/resolv.conf.auto` | dnsmasq `resolv-file` (replaced by rename, so in a directory dnsmasq's sandbox grants as a whole) | 0644 |
 
-use std::io;
+use std::io::{self, Read as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use owr_common::paths::{PPP_RESOLV, PPPOE_CONF};
+use owr_common::paths::{DNS_DIR, PPP_RESOLV, PPPOE_CONF};
 use owr_common::{AtomicWriteError, Outcome, atomic_write};
 use owr_config::{Config, WanProto};
 use serde::Serialize;
@@ -26,9 +26,9 @@ use crate::{NetdPlan, Plans, PppoePlan};
 /// File name of the dnsmasq configuration inside the run directory.
 pub const DNSMASQ_CONF: &str = "dnsmasq.conf";
 /// File name of the network daemon plan inside the run directory.
-pub const NETD_PLAN: &str = "netd.json";
-/// File name of the upstream resolver list inside the run directory.
-pub const RESOLV_AUTO: &str = "resolv.conf.auto";
+pub use owr_common::paths::NETD_PLAN;
+/// The upstream resolver list inside the run directory.
+pub use owr_common::paths::RESOLV_AUTO;
 
 /// Mode of daemon configs that contain no secrets.
 const DAEMON_MODE: u32 = 0o644;
@@ -74,6 +74,32 @@ pub fn netd_json(plan: &NetdPlan) -> Result<String, FilesError> {
     Ok(text)
 }
 
+/// A real `netd.json` is a few hundred bytes; nothing larger is read into memory.
+const MAX_NETD_PLAN_BYTES: u64 = 256 * 1024;
+
+/// Read the network daemon's plan as [`write_daemon_files`] wrote it, and check it the way
+/// the mapping does: the daemon runs what this returns and has nothing else to go by.
+pub fn read_netd_plan(path: &Path) -> io::Result<NetdPlan> {
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_NETD_PLAN_BYTES.saturating_add(1))
+        .read_to_string(&mut text)?;
+    parse_netd_plan(&text)
+}
+
+/// The plan in the text of a `netd.json`.
+pub fn parse_netd_plan(text: &str) -> io::Result<NetdPlan> {
+    let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidData, e);
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_NETD_PLAN_BYTES {
+        return Err(invalid(format!("larger than {MAX_NETD_PLAN_BYTES} bytes")));
+    }
+    let plan: NetdPlan = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    for ra in &plan.ra {
+        ra.validate().map_err(|e| invalid(e.to_string()))?;
+    }
+    Ok(plan)
+}
+
 /// pppd's options for a `PPPoE` WAN (0600: the password), or no file at all for any other
 /// WAN, which is what keeps owr-init from starting pppd. Also makes sure pppd's DNS file
 /// exists before dnsmasq starts, so its sandbox can grant reading it; pppd overwrites it
@@ -98,8 +124,14 @@ fn write_pppoe(plan: Option<&PppoePlan>, run_dir: &Path) -> Result<bool, FilesEr
     Ok(atomic_write(&conf, text.as_bytes(), SECRET_MODE)? == Outcome::Written)
 }
 
-/// Write `<run_dir>/resolv.conf.auto` for `dns`; `true` when its content changed.
+/// Write [`RESOLV_AUTO`] below `run_dir` for `dns` (its directory is created if missing);
+/// `true` when its content changed.
 pub fn write_resolv(run_dir: &Path, dns: &[IpAddr]) -> Result<bool, FilesError> {
+    let dir = run_dir.join(DNS_DIR);
+    std::fs::create_dir_all(&dir).map_err(|source| FilesError::Io {
+        context: format!("creating {}", dir.display()),
+        source,
+    })?;
     write_text(run_dir, RESOLV_AUTO, &resolv_conf(dns))
 }
 

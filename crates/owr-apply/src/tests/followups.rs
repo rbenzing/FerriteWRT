@@ -156,6 +156,31 @@ mod ula_mapping {
         assert_eq!(p.netd.dhcp.as_ref(), p.net.dhcp_clients.first());
     }
 
+    /// The network daemon runs what it reads from `netd.json` and has nothing else to go
+    /// by: what the applier writes there reads back as the plan it was.
+    #[test]
+    fn the_network_daemons_plan_reads_back_as_it_was_written() {
+        use crate::files::{netd_json, parse_netd_plan};
+
+        let mut advertising = with_guest(true);
+        with_ula(&mut advertising);
+        let inputs = Inputs {
+            ula_prefix: Some(prefix()),
+            ..Inputs::default()
+        };
+        let advertising = build_plans_with(&board(), &advertising, &inputs).unwrap();
+        assert!(!advertising.netd.ra.is_empty() && advertising.netd.dhcp.is_some());
+        for netd in [
+            advertising.netd,
+            plans(&defaults()).netd,
+            crate::NetdPlan::default(),
+        ] {
+            let text = netd_json(&netd).unwrap();
+            assert_eq!(parse_netd_plan(&text).unwrap(), netd, "{text}");
+        }
+        assert!(parse_netd_plan("{ not json").is_err());
+    }
+
     #[test]
     fn netd_advertises_nothing_without_ula_and_runs_no_client_on_a_static_wan() {
         let p = plans(&with_guest(true));
@@ -239,7 +264,7 @@ mod dnsmasq_follow_ups {
         for line in [
             "dhcp-leasefile=/tmp/owr-run/dhcp.leases",
             "pid-file=/tmp/owr-run/dnsmasq.pid",
-            "resolv-file=/tmp/owr-run/resolv.conf.auto",
+            "resolv-file=/tmp/owr-run/dns/resolv.conf.auto",
         ] {
             assert!(p.dnsmasq_conf.lines().any(|l| l == line), "{line}");
         }
@@ -474,8 +499,8 @@ mod lease_persistence {
     use super::*;
     use crate::files::{RESOLV_AUTO, write_daemon_files, write_resolv};
     use crate::lease::{
-        forget_lease, is_expired, lease_path, load_valid_lease, publish_lease_dns, save_lease,
-        usable_dns, with_persisted_lease,
+        MAX_LEASE_BYTES, forget_lease, is_expired, lease_path, load_valid_lease, publish_lease_dns,
+        save_lease, usable_dns, with_persisted_lease,
     };
 
     fn lease(obtained_at: SystemTime, secs: u32, dns: Vec<Ipv4Addr>) -> Lease {
@@ -539,6 +564,26 @@ mod lease_persistence {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(lease_path(dir.path(), "eth1"), b"{not json").unwrap();
         assert_eq!(load_valid_lease(dir.path(), "eth1", at(0)), None);
+    }
+
+    /// The applier reads the lease out of a directory the network daemon writes. A lease is
+    /// a few hundred bytes: a file far past that is not read into memory, even when what it
+    /// holds would parse.
+    #[test]
+    fn a_lease_file_too_large_to_be_a_lease_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = lease(at(1_000), 600, Vec::new());
+        let mut padded = serde_json::to_vec(&l).unwrap();
+        padded.resize(usize::try_from(MAX_LEASE_BYTES).unwrap(), b' ');
+        std::fs::write(lease_path(dir.path(), "eth1"), &padded).unwrap();
+        assert_eq!(
+            load_valid_lease(dir.path(), "eth1", at(1_200)),
+            Some(l),
+            "at the limit"
+        );
+        padded.push(b' ');
+        std::fs::write(lease_path(dir.path(), "eth1"), &padded).unwrap();
+        assert_eq!(load_valid_lease(dir.path(), "eth1", at(1_200)), None);
     }
 
     #[test]
@@ -723,8 +768,8 @@ mod lease6_persistence {
 
     use super::*;
     use crate::lease::{
-        forget_lease6, is_expired6, lease6_path, load_valid_lease6, publish_dns, publish_lease_dns,
-        save_lease, save_lease6, with_persisted_lease, with_persisted_lease6,
+        MAX_LEASE_BYTES, forget_lease6, is_expired6, lease6_path, load_valid_lease6, publish_dns,
+        publish_lease_dns, save_lease, save_lease6, with_persisted_lease, with_persisted_lease6,
     };
 
     fn lease6(obtained_at: SystemTime, valid: u32, dns: Vec<Ipv6Addr>) -> Lease6 {
@@ -804,6 +849,14 @@ mod lease6_persistence {
         assert!(lease6_path(dir.path(), "eth1").ends_with("lease6-eth1.json"));
         std::fs::write(lease6_path(dir.path(), "eth1"), b"{ not json").unwrap();
         assert_eq!(load_valid_lease6(dir.path(), "eth1", at(0)), None);
+        // too large to be a lease, though it would parse
+        let mut padded = serde_json::to_vec(&lease6(at(1_000), 600, Vec::new())).unwrap();
+        padded.resize(
+            usize::try_from(MAX_LEASE_BYTES).unwrap().saturating_add(1),
+            b' ',
+        );
+        std::fs::write(lease6_path(dir.path(), "eth1"), &padded).unwrap();
+        assert_eq!(load_valid_lease6(dir.path(), "eth1", at(1_200)), None);
         assert!(forget_lease6(dir.path(), "eth1").unwrap());
         assert!(!forget_lease6(dir.path(), "eth1").unwrap(), "already gone");
     }

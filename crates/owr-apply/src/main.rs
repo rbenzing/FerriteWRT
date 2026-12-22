@@ -1,6 +1,6 @@
 //! `owr-apply`: apply the configuration to the running system, or render what would be
-//! applied. `render` and `check` are pure and work on any OS; `boot`, `apply` and `netd`
-//! need Linux.
+//! applied. `render` and `check` are pure and work on any OS; `boot`, `apply`, `serve` and
+//! `netd` need Linux.
 
 #![forbid(unsafe_code)]
 
@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use owr_board::Board;
-use owr_common::paths::{BOARD_FILE, CONFIG_FILE};
+use owr_common::paths::{AUDIT_LOG, AUDIT_LOG_V0_3, BOARD_FILE, CONFIG_FILE};
 use owr_config::{Config, ConfigError, Store};
 
 #[derive(Debug, Parser)]
@@ -42,9 +42,16 @@ enum Command {
     },
     /// Validate the config against the board and the mapping to plans
     Check(Sources),
+    /// Run the applier until SIGTERM: the one process that installs staged settings and
+    /// applies them and the network daemon's leases while the router runs (Linux)
+    Serve(Sources),
     /// Run the network daemon (WAN DHCP client, IPv6 router advertisements) until
-    /// SIGTERM; never creates defaults (Linux)
-    Netd(Sources),
+    /// SIGTERM. It runs the plan the applier wrote and never reads the settings (Linux)
+    Netd {
+        /// The plan to run (default: netd.json in the run directory)
+        #[arg(long)]
+        plan: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -96,7 +103,7 @@ enum CliError {
     Apply(#[from] owr_apply::run::ApplyError),
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     #[error(
-        "boot, apply and netd need Linux (netlink, nftables); use `render` or `check` on this host"
+        "boot, apply, serve and netd need Linux (netlink, nftables); use `render` or `check` on this host"
     )]
     NotLinux,
 }
@@ -131,6 +138,14 @@ fn run(command: Command) -> Result<(), CliError> {
         Command::Boot(src) => {
             ensure_linux()?;
             let board = load_board(&src)?;
+            // First, so that the log moves whatever the settings are like, and before any
+            // interface has an address (the apply below sets them): nobody has reached the
+            // management API yet, so it has not started a log at the new place.
+            match move_audit_log(Path::new(AUDIT_LOG_V0_3), Path::new(AUDIT_LOG)) {
+                Ok(true) => tracing::info!("moved the audit log to {AUDIT_LOG}"),
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %e, "moving the audit log to {AUDIT_LOG} failed"),
+            }
             let store = Store::new(src.config.unwrap_or_else(|| PathBuf::from(CONFIG_FILE)));
             let (cfg, created) = store.load_or_default(&board)?;
             if created {
@@ -143,10 +158,15 @@ fn run(command: Command) -> Result<(), CliError> {
             let (board, cfg) = load_for_apply(&src)?;
             apply_on_system(&board, &cfg)
         }
-        Command::Netd(src) => {
+        Command::Serve(src) => {
             ensure_linux()?;
-            let (board, cfg) = load_for_apply(&src)?;
-            run_netd(board, cfg, &src)
+            let board = load_board(&src)?;
+            let store = Store::new(src.config.unwrap_or_else(|| PathBuf::from(CONFIG_FILE)));
+            run_serve(board, store)
+        }
+        Command::Netd { plan } => {
+            ensure_linux()?;
+            run_netd(plan)
         }
         Command::Render { what, sources } => {
             let (board, cfg) = load_readonly(sources)?;
@@ -199,9 +219,40 @@ fn read_config_readonly(path: &Path) -> Result<Config, ConfigError> {
     Config::from_toml_str(&text)
 }
 
-/// Board and config for the pure subcommands, validated against the board and never
-/// written back. Without `--config` and without an installed config file the board
-/// defaults are used.
+/// Up to v0.3.0 the audit log was a file in the settings directory. It is rotated by rename,
+/// and the management API's sandbox lets it create files only in directories of its own, so
+/// the log has one now: move the old log and its rotated predecessor there. `true` when
+/// something was moved. A log that is already at the new place is never replaced.
+fn move_audit_log(old: &Path, new: &Path) -> std::io::Result<bool> {
+    let rotated = |p: &Path| {
+        let mut name = p.as_os_str().to_owned();
+        name.push(".1");
+        PathBuf::from(name)
+    };
+    let mut moved = false;
+    for (from, to) in [
+        (rotated(old), rotated(new)),
+        (old.to_path_buf(), new.to_path_buf()),
+    ] {
+        if !from.exists() || to.exists() {
+            continue;
+        }
+        if let Some(dir) = to.parent() {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            builder.create(dir)?;
+        }
+        std::fs::rename(&from, &to)?;
+        moved = true;
+    }
+    Ok(moved)
+}
+
 /// Board and config for changing the system. Board-aware validation: a config that names
 /// ports or radios the board does not have must not be applied.
 fn load_for_apply(src: &Sources) -> Result<(Board, Config), CliError> {
@@ -214,6 +265,9 @@ fn load_for_apply(src: &Sources) -> Result<(Board, Config), CliError> {
     Ok((board, cfg))
 }
 
+/// Board and config for the pure subcommands, validated against the board and never
+/// written back. Without `--config` and without an installed config file the board
+/// defaults are used.
 fn load_readonly(src: Sources) -> Result<(Board, Config), CliError> {
     let board = load_board(&src)?;
     let cfg = match src.config {
@@ -249,7 +303,7 @@ fn render(what: What, board: &Board, cfg: &Config) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `boot`, `apply` and `netd` need netlink and nftables. (`cfg!` instead of two cfg'd functions: a
+/// `boot`, `apply`, `serve` and `netd` need netlink and nftables. (`cfg!` instead of two cfg'd functions: a
 /// function that always returns `Ok` on Linux trips `clippy::unnecessary_wraps`.)
 fn ensure_linux() -> Result<(), CliError> {
     if cfg!(target_os = "linux") {
@@ -298,18 +352,73 @@ fn apply_on_system(_board: &Board, _cfg: &Config) -> Result<(), CliError> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_netd(board: Board, cfg: Config, src: &Sources) -> Result<(), CliError> {
+fn run_serve(board: Board, store: Store) -> Result<(), CliError> {
+    use owr_common::paths::{APPLY_SOCK, INIT_SOCK, RUN_DIR, STAGED_CONFIG};
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(CliError::Runtime)?;
-    let paths = owr_apply::run::Paths::default();
-    let reload = || load_for_apply(src);
-    Ok(runtime.block_on(owr_apply::daemon::run(board, cfg, reload, &paths))?)
+    let run_dir = Path::new(RUN_DIR);
+    let ctx = owr_apply::applier::Ctx {
+        board,
+        store,
+        staged: run_dir.join(STAGED_CONFIG),
+    };
+    let system = owr_apply::serve::RealSystem {
+        paths: owr_apply::run::Paths::default(),
+        init_sock: run_dir.join(INIT_SOCK),
+    };
+    Ok(runtime.block_on(owr_apply::serve::run(
+        ctx,
+        system,
+        &run_dir.join(APPLY_SOCK),
+    ))?)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_netd(_board: Board, _cfg: Config, _src: &Sources) -> Result<(), CliError> {
+fn run_serve(_board: Board, _store: Store) -> Result<(), CliError> {
+    Err(CliError::NotLinux)
+}
+
+#[cfg(target_os = "linux")]
+fn run_netd(plan: Option<PathBuf>) -> Result<(), CliError> {
+    use owr_apply::files::{NETD_PLAN, read_netd_plan};
+    use owr_apply::ipc::{ASK_PAUSE, ASK_TRIES, ClientError, Request, ask_again, request};
+    use owr_apply::run::ApplyError;
+    use owr_common::paths::{APPLY_SOCK, LEASE_DIR, RUN_DIR};
+
+    let run_dir = Path::new(RUN_DIR);
+    let path = plan.unwrap_or_else(|| run_dir.join(NETD_PLAN));
+    let plan = read_netd_plan(&path).map_err(|source| ApplyError::NetdPlan { path, source })?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CliError::Runtime)?;
+    let sock = run_dir.join(APPLY_SOCK);
+    let ask = || {
+        let sock = sock.clone();
+        async move {
+            tokio::task::spawn_blocking(move || request(&sock, Request::Leases))
+                .await
+                .map_err(|e| ClientError::Io(std::io::Error::other(e)))?
+        }
+    };
+    let notify = || async {
+        ask_again(ASK_TRIES, ASK_PAUSE, ask)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_leases()
+    };
+    Ok(runtime.block_on(owr_apply::daemon::run(
+        plan,
+        &run_dir.join(LEASE_DIR),
+        notify,
+    ))?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_netd(_plan: Option<PathBuf>) -> Result<(), CliError> {
     Err(CliError::NotLinux)
 }
 
@@ -336,6 +445,33 @@ mod tests {
         );
         // No temp or backup files appear next to it either.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// A router that ran v0.3.0 keeps its audit history: the log and its rotated
+    /// predecessor move into the log's own directory, once, and never over a newer log.
+    #[test]
+    fn the_audit_log_of_v0_3_moves_into_its_own_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("audit.log");
+        let new = dir.path().join("audit").join("audit.log");
+        assert!(!move_audit_log(&old, &new).unwrap(), "nothing to move");
+        assert!(!new.parent().unwrap().exists());
+
+        std::fs::write(&old, "current\n").unwrap();
+        std::fs::write(dir.path().join("audit.log.1"), "rotated\n").unwrap();
+        assert!(move_audit_log(&old, &new).unwrap());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "current\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("audit").join("audit.log.1")).unwrap(),
+            "rotated\n"
+        );
+        assert!(!old.exists() && !dir.path().join("audit.log.1").exists());
+        assert!(!move_audit_log(&old, &new).unwrap(), "moved once");
+
+        // An old log that turns up later does not replace the one in use.
+        std::fs::write(&old, "stale\n").unwrap();
+        assert!(!move_audit_log(&old, &new).unwrap());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "current\n");
     }
 
     #[test]

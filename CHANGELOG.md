@@ -6,7 +6,62 @@ All notable changes to FerriteWRT are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **Privilege separation: the management API and the network daemon are confined.** The two
+  processes that read what the network sends (HTTPS requests; DHCP replies and router
+  solicitations) no longer hold the rights to change the router. A new service, the applier
+  (`owr-applyd`, `owr-apply serve`), is the one process that writes the settings and changes
+  the system while the router runs.
+  - `owr-api` starts through `owr-init --sandbox owr-api`: it keeps one capability (binding
+    its port), reads the settings and the run directory, and writes only four directories of
+    its own (TLS files, audit log, `/run/ferritewrt/api`, its hostapd client sockets). It no
+    longer runs `nft`, netlink changes or sysctls and cannot write `config.toml`,
+    `board.toml`, `sandbox.off`, `ssh.enabled` or a daemon's configuration. To change the
+    settings it validates them, stages them in `/run/ferritewrt/api/staged-config.toml` and
+    asks the applier.
+  - `owr-netd` starts through `owr-init --sandbox owr-netd`: raw sockets and low ports, no
+    network administration. It reads its plan (`netd.json`), never the settings, writes its
+    leases to `/run/ferritewrt/netd/` and asks the applier to converge the network with them.
+  - The applier's socket (`/run/ferritewrt/apply.sock`) takes one of three words (`commit`,
+    `store`, `leases`) and nothing else: a request cannot carry settings. Which settings are
+    installed is decided by who can write the staging directory (the API only), which leases
+    by who can write the lease directory (the network daemon only). The applier reads the
+    staged file once (never following a link, never waiting on a FIFO, at most 1 MiB),
+    checks it again from the text (board, validation, an enabled administrator, whether it
+    can be rendered), writes `config.toml` itself, applies, and has `owr-init` restart the
+    daemons whose files changed. A refusal changes nothing. Lease files are read the same
+    guarded way, at most 64 KiB (they were read whole, whatever their size).
+  - Not confined: the applier itself and `owr-apply boot`. They need rights that cannot be
+    narrowed safely without a router to try it on (ROADMAP, phase 2). Every confined daemon
+    still runs as uid 0 and can ask init's control socket for what the API can ask, a
+    reboot or an upgrade included (`SECURITY.md`; as in v0.3.0, and next on the list).
+  - Untested on hardware, like the rest of the sandbox. `/etc/ferritewrt/sandbox.off`
+    switches it off for every service. A profile that is too tight keeps `owr-api` from
+    starting; the boot then counts as failed and the third one enters failsafe.
+  - Tests: generated histories of staging and asking show that the stored settings change
+    only by a commit of staged settings that pass every check, and stay loadable whatever is
+    staged (damaged text, random bytes, another board, no administrator, a file that is too
+    large); the applier runs behind its real socket in the tests of `owr-apply` and
+    `owr-api`; on Linux the API's and the network daemon's own code run under their real
+    profiles (Landlock) and are refused every write outside their directories.
+
 ### Changed
+- One process converges the network. `owr-api` and `owr-netd` each applied changes from
+  their own process, with nothing between them: a save in the UI and a DHCP lease could
+  converge at the same moment from two views of the settings. The applier answers one
+  request at a time. At its start it binds its socket first and then converges with the
+  leases that are present, so a lease obtained while it was not listening is not lost; the
+  network daemon asks again (5 times, 2 s apart) while nothing listens on the socket.
+- On a first boot the default settings are written by `owr-apply boot` only. `owr-api` used
+  to write them as well when it started first; it now waits up to a minute for the file,
+  then listens on `0.0.0.0:443` as it does for settings it cannot use.
+- Moved files (nothing to do on an upgrade; the first boot moves the audit log):
+  the audit log `/etc/ferritewrt/audit.log` to `/etc/ferritewrt/audit/audit.log`; the API's
+  pid file to `/run/ferritewrt/api/owr-api.pid` and its uploads to
+  `/run/ferritewrt/api/upgrade-upload`; the WAN leases to `/run/ferritewrt/netd/`.
+- `owr-apply netd` takes `--plan` (default `/run/ferritewrt/netd.json`) instead of
+  `--board` and `--config`, and is started only once that file exists. `owr-api` lost
+  `--nft`.
 - The OpenWrt commit the images are built from is pinned as the submodule pointer
   `upstream/openwrt` (it was a value in `build/build-image.sh`, repeated in a comment and in
   `docs/BUILD.md`). Dependabot proposes a newer commit every week, which is how kernel point
@@ -39,8 +94,35 @@ All notable changes to FerriteWRT are recorded here. The format follows
   service no longer copies its definition.
 - `atomic_write` removes its temporary file through a guard, so no way out of it leaves the
   file behind; the two error paths that exist were already covered.
+- More generated-input tests of what the network can send. `owr-net`: the DHCPv6 codec and
+  reply analysis (garbage, garbage inside the delegation, damaged replies whose accepted
+  leases must keep every promise of the lease type) and the router solicitation check.
+  `owr-api` (`tests/fuzz.rs`): generated requests over every route, with arbitrary
+  parameters, headers and bodies, for a client without a session, a viewer, an administrator
+  session without the CSRF token and an administrator: nothing changes that may not, no
+  answer is a server error, no answer carries a password hash.
+
+### Removed
+- `odhcp6c` is no longer in the image. Nothing started it: the DHCPv6 client is
+  `owr-apply netd`.
 
 ### Fixed
+- **DNS on a DHCP or static WAN with the dnsmasq sandbox (in v0.3.0).** dnsmasq was granted
+  reading `/run/ferritewrt/resolv.conf.auto` as a file. Such a grant belongs to the file that
+  is there when dnsmasq starts, and the list is replaced by rename when a lease brings the
+  ISP's DNS servers, so dnsmasq was refused the new list and kept the one it started with (an
+  empty one on a DHCP WAN). Found by reading the code, not on a router. The list now lives in
+  `/run/ferritewrt/dns/`, and the profile grants that directory. A Linux test shows both
+  halves on a kernel with Landlock: a replaced file is refused through a grant on the file and
+  readable through a grant on its directory. CI now fails that test, instead of skipping it,
+  on a kernel without Landlock.
+- **A DHCP server could keep the router busy.** The DHCPv4 client took a lease of a second,
+  or renewal times of a second, at face value, and the DHCPv6 client's floor of 30 s for T1
+  did not hold when T2 or the lifetimes were smaller. The client then renewed, and the
+  network daemon converged the network, as fast as the server answered. A DHCPv4 lease
+  shorter than 60 s now counts as 60 s, DHCPv4 renewal times below 30 s are ignored (the
+  defaults of half and 7/8 of the lease apply), and DHCPv6 T1 and T2 are at least 30 s.
+  Property tests pin this for any times a server sends.
 - `owr-net` read a MAC address with a sign in one part (`+a:bb:cc:dd:ee:ff`) as valid, which
   the settings and the Wi-Fi plan refused. In the firmware that parser only reads the addresses
   the kernel reports (sysfs), so no input from the settings reached it.

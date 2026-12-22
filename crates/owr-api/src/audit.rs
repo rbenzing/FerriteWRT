@@ -164,6 +164,19 @@ fn rotate_if_needed(path: &Path, max_bytes: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Make the directory of the log, private to this user. On the router `owr-init` has made
+/// it before the API started; this is for a start without the sandbox.
+fn make_log_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
 fn append_line(path: &Path, line: &str, max_bytes: u64) -> std::io::Result<()> {
     rotate_if_needed(path, max_bytes)?;
     let mut opts = OpenOptions::new();
@@ -173,7 +186,13 @@ fn append_line(path: &Path, line: &str, max_bytes: u64) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(path)?;
+    let mut file = match (opts.open(path), path.parent()) {
+        (Err(e), Some(dir)) if e.kind() == std::io::ErrorKind::NotFound => {
+            make_log_dir(dir)?;
+            opts.open(path)?
+        }
+        (opened, _) => opened?,
+    };
     file.write_all(format!("{line}\n").as_bytes())?;
     file.sync_all()
 }
@@ -199,6 +218,20 @@ mod tests {
         assert!(v["ts"].as_u64().unwrap() > 1_700_000_000);
         let v: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(v["actor"], "a\"b\n");
+    }
+
+    /// The log lives in a directory of its own (`/etc/ferritewrt/audit`). Where nothing made
+    /// it before the API started (the sandbox switched off), the first record does.
+    #[tokio::test]
+    async fn the_first_record_makes_the_directory_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit").join("audit.log");
+        let log = AuditLog::new(path.clone());
+        log.record("admin", "192.0.2.1".parse().unwrap(), "PUT", "/x", "200")
+            .await;
+        log.record("admin", "192.0.2.1".parse().unwrap(), "PUT", "/y", "200")
+            .await;
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
     }
 
     #[tokio::test]

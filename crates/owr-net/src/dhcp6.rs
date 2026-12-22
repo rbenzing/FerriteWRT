@@ -90,7 +90,11 @@ const REN_IRT: Duration = Duration::from_secs(10);
 const REN_MAX_RT: Duration = Duration::from_secs(600);
 /// Pause before a fresh Solicit after a failed Request.
 const RESTART_DELAY: Duration = Duration::from_secs(5);
-/// Smallest renewal time that is honoured (a server sending tiny values must not be flooded).
+/// Earliest renewal after a delegation was obtained, in seconds. A server sending smaller
+/// times (or lifetimes they are derived from) must not be flooded, and must not be able to
+/// make the client renew, and the network converge, as fast as it answers. T2 is never
+/// before T1, so it is raised with it. A delegation that is valid for less than this is
+/// over before its renewal; the client then starts again with a Solicit.
 const MIN_T1: u32 = 30;
 
 /// What to ask for.
@@ -469,8 +473,8 @@ pub fn analyse(
         lease: Lease6 {
             prefixes,
             dns,
-            t1: t1_secs.max(MIN_T1.min(t2_secs)),
-            t2: t2_secs,
+            t1: t1_secs.max(MIN_T1),
+            t2: t2_secs.max(MIN_T1),
             server_id: server_id.to_vec(),
             obtained_at: now,
         },
@@ -1171,13 +1175,21 @@ mod tests {
         g.t2 = 60;
         let l = analyse_grant(&g).unwrap().lease;
         assert_eq!((l.t1, l.t2), (50, 80));
-        // a tiny T1 is raised to the floor, but never above T2
+        // a tiny T1 is raised to the floor, and a T2 below the floor with it
         let mut g = Grant::new();
         g.t1 = 1;
         g.t2 = 100;
         assert_eq!(analyse_grant(&g).unwrap().lease.t1, MIN_T1);
         g.t2 = 10;
-        assert_eq!(analyse_grant(&g).unwrap().lease.t1, 10);
+        let l = analyse_grant(&g).unwrap().lease;
+        assert_eq!((l.t1, l.t2), (MIN_T1, MIN_T1));
+        // and so are times derived from a lifetime of a second
+        let mut g = Grant::new();
+        g.t1 = 0;
+        g.t2 = 0;
+        g.prefixes = vec![(0, 1, "2001:db8:1::", 56)];
+        let l = analyse_grant(&g).unwrap().lease;
+        assert_eq!((l.t1, l.t2), (MIN_T1, MIN_T1));
     }
 
     #[test]
@@ -1584,5 +1596,95 @@ mod tests {
         drop(events);
         task.await.unwrap();
         drop(shutdown);
+    }
+
+    /// Times a server may send: the small ones matter, so they are as likely as any other.
+    fn secs_small_or_any() -> impl proptest::strategy::Strategy<Value = u32> {
+        proptest::prop_oneof![0u32..200, proptest::prelude::any::<u32>()]
+    }
+
+    fn analyse_bytes(bytes: &[u8]) -> Option<Lease6> {
+        let m = Message::parse(bytes).ok()?;
+        analyse(&m, &duid(), iaid(MAC), SystemTime::UNIX_EPOCH)
+            .ok()
+            .map(|offer| offer.lease)
+    }
+
+    proptest::proptest! {
+        /// Whatever times and lifetimes a server sends, an accepted delegation is first
+        /// renewed no sooner than [`MIN_T1`] after it was obtained, and T1 is not after T2.
+        /// A server that could shorten this would have the client renew, and the network
+        /// converge, as fast as it answers.
+        #[test]
+        fn a_server_cannot_make_the_client_renew_at_once(
+            t1 in secs_small_or_any(),
+            t2 in secs_small_or_any(),
+            valid in secs_small_or_any(),
+            preferred_permille in 0u64..=1000,
+        ) {
+            let valid = valid.max(1);
+            let preferred =
+                u32::try_from(u64::from(valid) * preferred_permille / 1000).unwrap();
+            let mut g = Grant::new();
+            g.t1 = t1;
+            g.t2 = t2;
+            g.prefixes = vec![(preferred, valid, "2001:db8:1::", 56)];
+            let l = analyse_grant(&g).unwrap().lease;
+            proptest::prop_assert!(l.t1 >= MIN_T1, "t1 {} (sent {t1} {t2} {preferred} {valid})", l.t1);
+            proptest::prop_assert!(l.t1 <= l.t2, "{} {}", l.t1, l.t2);
+        }
+
+        #[test]
+        fn garbage_never_panics(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..1500)) {
+            let _ = analyse_bytes(&bytes);
+        }
+
+        #[test]
+        fn garbage_inside_the_delegation_never_panics(
+            ia in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..300),
+        ) {
+            let mut p = vec![MSG_REPLY, 1, 2, 3];
+            put_option(&mut p, OPT_CLIENTID, &duid());
+            put_option(&mut p, OPT_SERVERID, &SERVER_A);
+            let mut body = iaid(MAC).to_be_bytes().to_vec();
+            body.extend(ia);
+            put_option(&mut p, OPT_IA_PD, &body);
+            let _ = analyse_bytes(&p);
+        }
+
+        /// A reply with bytes changed and its end cut off is refused or accepted, never a
+        /// panic, and what is accepted keeps every promise of [`Lease6`].
+        #[test]
+        fn what_is_accepted_of_a_damaged_reply_is_a_sound_lease(
+            flips in proptest::collection::vec((0usize..160, proptest::prelude::any::<u8>()), 0..10),
+            cut in 0usize..160,
+        ) {
+            let mut b = Grant::new().encode(MSG_REPLY, [1, 2, 3], &duid());
+            for (i, v) in flips {
+                if let Some(slot) = b.get_mut(i) {
+                    *slot = v;
+                }
+            }
+            b.truncate(cut.max(1));
+            let Some(l) = analyse_bytes(&b) else {
+                return Ok(());
+            };
+            proptest::prop_assert!(!l.prefixes.is_empty() && !l.server_id.is_empty());
+            for p in &l.prefixes {
+                proptest::prop_assert!((1..=MAX_DELEGATED_LEN).contains(&p.prefix.prefix_len()));
+                proptest::prop_assert!(p.valid_secs > 0 && p.preferred_secs <= p.valid_secs);
+                proptest::prop_assert_eq!(p.prefix, p.prefix.trunc());
+            }
+            proptest::prop_assert!(l.dns.len() <= MAX_DNS);
+            proptest::prop_assert!(l.t1 >= MIN_T1 && l.t1 <= l.t2, "{} {}", l.t1, l.t2);
+            for n in 0..6 {
+                let nets = split_into_64s(&l.prefixes, n);
+                proptest::prop_assert!(nets.len() <= n);
+                for net in nets {
+                    proptest::prop_assert_eq!(net.prefix_len(), 64);
+                    proptest::prop_assert!(l.prefixes.iter().any(|p| p.prefix.contains(&net)));
+                }
+            }
+        }
     }
 }

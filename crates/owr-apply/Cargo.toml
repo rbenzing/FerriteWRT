@@ -14,6 +14,7 @@ owr-config.workspace = true
 owr-net.workspace = true
 owr-fw.workspace = true
 owr-wifi.workspace = true
+owr-init.workspace = true
 clap.workspace = true
 ipnet.workspace = true
 serde.workspace = true
@@ -26,8 +27,10 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rtnetlink.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 insta.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

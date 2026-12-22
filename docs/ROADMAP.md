@@ -11,7 +11,7 @@ Current state and the next hardware step are in [STATUS.md](STATUS.md).
 - Done: porting path for other OpenWrt routers (`docs/PORTING.md`,
   `scripts/openwrt-device-facts.sh`, the `ferrite-forge` skill for Claude Code, Codex and
   Gemini CLI (run with Claude Code only), per-board CI config check).
-- Kept C daemons: hostapd, nft, dnsmasq, odhcp6c, ppp, busybox (rescue),
+- Kept C daemons: hostapd, nft, dnsmasq, ppp, busybox (rescue),
   e2fsprogs/f2fs-tools, uboot-envtools, fitblk.
 - **Open exit criteria:** initramfs image boots on a Flint 2 via U-Boot TFTP, LAN bridge +
   DHCP + NAT + both radios work, UI reachable at https://192.168.8.1.
@@ -54,18 +54,27 @@ Done in v0.3.0 since v0.3.0-rc.2, untested on hardware:
 
 Open:
 - WAN IPv6 (done, untested on hardware): the DHCPv6 prefix-delegation client (`owr-net`,
-  replaces the unused `odhcp6c`), advertisements that carry the delegated prefix, the
+  replaces `odhcp6c`, which is no longer in the image), advertisements that carry the delegated prefix, the
   `owr-apply` integration (a /64 per bridge, `accept_ra`, `+ipv6`, persisted lease, DNS) and
   the firewall, which already served IPv6 (a test pins it). Left: an rc to try it on hardware,
   and `IA_NA` for an ISP that insists on a DHCPv6 address (the WAN address is SLAAC today).
-- Confine `owr-api`, `owr-apply` and `owr-netd`. Not a profile away: `owr-api` runs
-  `owr_apply::run::apply_all` in its own process, so the HTTPS server itself holds `NET_ADMIN`,
-  runs `nft`, writes sysctls, sets the hostname and owns the whole config store, and
-  `owr-apply` needs `SYS_ADMIN` for the hostname. Confining `owr-api` therefore starts with
-  privilege separation (an unprivileged API that writes the config and asks a privileged applier
-  service over a socket with a narrow protocol). `owr-netd` alone could get a profile once the
-  sandbox can read the config directory and create files in the run directory. Neither can be
-  proven without a router, so this waits for the first hardware boot.
+- Confine `owr-api`, `owr-apply` and `owr-netd`. **Done in code, not yet on hardware**:
+  privilege separation. `owr-api` and `owr-netd` run under sandbox profiles and change
+  nothing themselves; the applier service `owr-applyd` (`owr-apply serve`) installs the
+  settings the API staged and converges the network with the daemon's leases, one request
+  at a time, over a socket that takes three words and no content. Left:
+  - A boot on the router with both profiles on (an rc first: a profile that is too tight
+    keeps the API from starting, and `sandbox.off` is the only way around it).
+  - Confine the applier and `owr-apply boot`. Their capability set has to be found on the
+    router: the sysctls alone span `NET_ADMIN`, `SYS_ADMIN` and `SYS_PTRACE`
+    (`kernel.yama.ptrace_scope`), and a set that is one short makes the boot apply stop at
+    a sysctl it treats as critical, before the firewall and the daemon files.
+  - **Next:** init has to know who asks on its control socket. Today every confined
+    daemon is uid 0 and can ask init for what the API can: a reboot, and an upgrade to a
+    genuine older release with the settings wiped (`SECURITY.md`). Either separate users
+    for the daemons, or a secret that only the API and unconfined processes can read
+    (the sandbox profiles already decide who reads what in the run directory).
+  - Route the `owr` command's changes through the applier too.
 - Replace dnsmasq with a Rust DHCPv4 server + forwarding resolver (`owr-dns`, hickory-based).
 - Drop busybox from the production image (rescue shell only in initramfs image). Audited, not
   done: the Rust code runs only `nft`, `mkfs.f2fs`/`mkfs.ext4`, `kmodloader` and the rescue

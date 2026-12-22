@@ -1,16 +1,18 @@
 # owr-apply
 
 Turns `(Board, Config)` into the domain plans of `owr-net`, `owr-fw` and `owr-wifi`, renders
-the configs of the kept daemons (dnsmasq, hostapd) and, on Linux, drives the appliers and runs
-the network daemon (`netd`: WAN DHCPv4 and DHCPv6 prefix-delegation clients, IPv6 router
-advertisements).
+the configs of the kept daemons (dnsmasq, hostapd) and, on Linux, drives the appliers. It also
+runs two services: the applier (`serve`), the one process that installs settings and changes the
+system while the router runs, and the network daemon (`netd`: WAN DHCPv4 and DHCPv6
+prefix-delegation clients, IPv6 router advertisements), which changes nothing itself.
 `build_plans` is pure and deterministic (host-tested); `run` is Linux only.
 
 ```
 owr-apply boot|apply [--board P] [--config P]   # Linux; prints the JSON ApplyOutcome
 owr-apply render --what net|fw|wifi|dnsmasq|netd|pppoe [--board P] [--config P]   # any OS
 owr-apply check [--board P] [--config P]        # validate_against(board) + mapping
-owr-apply --log info netd [--board P] [--config P]   # Linux; runs until SIGTERM (service owr-netd)
+owr-apply --log info serve [--board P] [--config P]  # Linux; runs until SIGTERM (service owr-applyd)
+owr-apply --log info netd [--plan P]                 # Linux; runs until SIGTERM (service owr-netd)
 ```
 
 `boot` creates the default config on first start, `apply` never does; both validate the config against
@@ -18,7 +20,7 @@ the board (`Store::load_for`). `render` and `check` are strictly read-only: they
 (or use the board defaults when it does not exist),
 parse it with `Config::from_toml_str` (migration happens in memory), run `validate_against(board)`
 and never write anything back (`Store::load` would chmod and rewrite the file). On other OSes
-`boot`, `apply` and `netd` exit 2. `render --what wifi` prints the plan as JSON with passphrases replaced
+`boot`, `apply`, `serve` and `netd` exit 2. `render --what wifi` prints the plan as JSON with passphrases replaced
 by `***`.
 
 Exit codes: 0 on success, also when there are warnings (printed to stderr as `warning: ...`);
@@ -50,7 +52,7 @@ on stdout, so the supervisor can restart the daemons whose files changed.
 `build_plans` is pure and has no ULA prefix: with `lan.ipv6 = ula` it plans no IPv6 address and
 records a warning in `Plans.warnings`. `build_plans_with(board, cfg, &Inputs)` takes the prefix
 (`Inputs.ula_prefix`, a /48) and `Inputs.run_dir` (where dnsmasq keeps its lease and pid
-files, default `/run/ferritewrt`). `run::apply_all` and `on_dhcp_lease` load the prefix from
+files, default `/run/ferritewrt`). `run::apply_all` and `apply_leases` load the prefix from
 `Paths.ula_file` (`/etc/ferritewrt/ula-prefix`, persistent) or create it: `fd00::/8` plus 40 random
 bits from `/dev/urandom` (`ula::load_or_create`); a malformed file is replaced with a warning.
 
@@ -70,8 +72,8 @@ dnsmasq runs as its compiled-in default user, which the image must contain; `con
 | `pppoe-wan.conf` (0600, PPPoE WAN only) | pppd | restart `pppoe-wan`; removed when the WAN is no longer PPPoE, which stops pppd |
 | `resolv.conf.ppp` | written by pppd (`/etc/ppp/resolv.conf` links here), created empty first | none, dnsmasq re-reads it |
 | `dnsmasq.conf` | dnsmasq | restart dnsmasq |
-| `netd.json` | `owr-apply netd` (a view: the daemon derives the same plan from the config) | restart `owr-netd` |
-| `resolv.conf.auto` | dnsmasq `resolv-file` | none, dnsmasq re-reads it |
+| `netd.json` | `owr-apply netd`: the plan it runs, and all it knows of the settings | restart `owr-netd` |
+| `dns/resolv.conf.auto` | dnsmasq `resolv-file`. In a directory of its own: it is replaced by rename, and dnsmasq's sandbox grants the directory (a grant on the file would stay with the replaced file) | none, dnsmasq re-reads it |
 
 ## `apply_all` sequence
 
@@ -90,7 +92,7 @@ The pure list is `steps::apply_steps(plans)`; `run` only executes it:
 Forwarding is never switched on before a ruleset with `policy drop` on forward is loaded. If a
 firewall step fails, both forwarding sysctls are set to 0, the error is logged, whatever ruleset is
 loaded (the bootstrap one at worst) stays loaded, and `apply_all` returns `ApplyError::Fw`.
-`on_dhcp_lease` never touches forwarding.
+`apply_leases` never touches forwarding.
 
 Failed network actions are warnings, except security-relevant sysctls (`rp_filter`,
 `accept_redirects`, `send_redirects`, `kptr_restrict`, `dmesg_restrict`,
@@ -104,6 +106,65 @@ changed (`ApplyError::partial_outcome()`), so a caller can still restart daemons
 changed. It returns which pieces changed (`hostapd_changed`, `dnsmasq_changed`, ...).
 
 
+## The applier (`serve`, service `owr-applyd`)
+
+While the router runs, one process writes `config.toml` and changes the system: the applier.
+The management API and the network daemon are confined (`owr-init`'s `sandbox.rs`) and ask it
+over `<run_dir>/apply.sock` (mode 0600). A request is one word and a line feed, at most 32
+bytes; the answer is one line of JSON (`ipc::Reply`), then the connection closes.
+
+| word | who asks | what the applier does |
+|---|---|---|
+| `commit` | the API, after a save or a restore | install the staged settings, `apply_all`, ask init to restart the daemons whose files changed |
+| `store` | the API, after a user edit | install the staged settings, apply nothing |
+| `leases` | the network daemon, after a lease came or went | `apply_leases`: converge with the stored settings and the leases that are valid now |
+
+A request carries no content, because every daemon on the router is uid 0 and any of them can
+connect. What is installed is the file `<run_dir>/api/staged-config.toml`, in a directory only the
+API can write; which leases count are the files in `<run_dir>/netd/`, a directory only the network
+daemon can write. The most another process can do with the socket is make the applier do again
+what it would do anyway.
+
+Installing (`applier::install`): the staged file is opened once, without following a link and
+without waiting (a FIFO or a directory there is refused), read to at most 1 MiB, and checked from
+its text: it parses, it is for this board and valid for it, it has an enabled administrator, and
+it can be mapped to plans (`build_plans`). Then the applier writes `config.toml` itself
+(`Store::save_for`); the staged file is never moved into place. Any refusal leaves `config.toml`
+as it was, and its reason does not repeat the staged text.
+
+Requests are answered one at a time, in the order they arrived: no two converges overlap. Each
+connection is read in a task of its own (5 s for its line, at most 32 connections), so a client
+that connects and says nothing holds nobody up. At its start the applier binds the socket and
+then converges once with the leases that are there, so a lease the network daemon obtained while
+no applier listened is applied: the daemon either reached the applier or wrote its file before
+that first converge. The daemon still wants the answer (its advertisements of a delegated prefix
+wait for it), so it asks again while nothing listens on the socket: 5 times, 2 s apart
+(`ipc::ask_again`). No other failure is repeated.
+
+A commit that fails half way answers with what had changed and the error, and has already
+restarted the daemons whose files were written. The applier restarts them itself (init's control
+socket) because whoever asked may be gone before the answer.
+
+Stopping: a signal is acted on between two requests. The request being carried out is finished
+first, the ones still waiting are closed unanswered (their clients report an empty reply). Init
+kills a service 5 s after it asked it to stop, so an apply that takes longer is cut off there;
+the settings are installed by then, and the next boot or commit applies them. The network daemon
+likewise finishes waiting for the applier's answer before it acts on a signal.
+
+What the applier reads out of the two directories it does not own goes through one guarded read
+(`untrusted::read_bounded`): opened once, no link followed, no waiting, a regular file only,
+and a size limit (1 MiB for the staged settings, 64 KiB for a lease).
+
+Not confined: the applier and `boot`. What they need (`NET_ADMIN`; `SYS_ADMIN` for the hostname
+and some sysctls; `SYS_PTRACE` for `kernel.yama.ptrace_scope`; `nft`) has to be measured on a
+router: with one capability too few the boot apply stops at a sysctl it treats as critical.
+
+Tests: `applier/tests.rs` on every host (each refusal changes nothing; generated histories of
+staging and asking: the stored settings change only by a commit of staged settings that pass
+every check, and stay loadable; `ipc` survives any bytes); `tests/serve.rs` on Linux (the real
+socket: nothing sent over it reaches the settings, silent clients, one request at a time; the
+network daemon's file access under its Landlock profile).
+
 ## WAN IPv6 (DHCPv6 prefix delegation)
 
 With `network.wan.ipv6 = dhcpv6` the network daemon runs the `owr-net` `DHCPv6` client
@@ -111,13 +172,14 @@ With `network.wan.ipv6 = dhcpv6` the network daemon runs the `owr-net` `DHCPv6` 
 (`NetdPlan.pd_links`: `br-lan` is /64 number 0 of the delegation, a VLAN bridge the /64 whose
 number is its VLAN id; a delegation too small leaves later bridges without, see `pd::assign`).
 
-- **Lease**: `on_dhcp6_lease` persists the delegation as `<run_dir>/lease6-<link>.json` (0600,
-  tmpfs), merges it with the `DHCPv4` lease (`net_with_leases`: a converge for one never removes
-  what the other set) so every bridge gets `<its /64>::1/64`, converges, and publishes the DNS
-  servers of both leases to `resolv.conf.auto` (IPv4 ones first; a lease without any keeps the
-  file). `apply_all` merges a persisted delegation that has not expired (the shortest valid
-  lifetime). `on_dhcp6_lost` forgets it and converges without the addresses.
-- **Advertisements**: after the addresses are in, each sender is given its share
+- **Lease**: the daemon persists the delegation as `<run_dir>/netd/lease6-<link>.json` (0600,
+  tmpfs) and asks the applier (`leases`). `apply_leases` merges it with the `DHCPv4` lease
+  (`net_with_leases`: a converge for one never removes what the other set) so every bridge gets
+  `<its /64>::1/64`, converges, and publishes the DNS servers of both leases to
+  `dns/resolv.conf.auto` (IPv4 ones first; a lease without any keeps the file). `apply_all`
+  merges a persisted delegation that has not expired (the shortest valid lifetime). A lost
+  delegation is forgotten by the daemon, and the next converge is without the addresses.
+- **Advertisements**: once the applier has answered that the addresses are in, each sender is given its share
   (`pd::ra_dynamic`: the /64 with the lifetimes left, the router address on it as RDNSS), so
   hosts get a global address and the router as IPv6 default gateway. A renewal only refreshes
   the lifetimes the sender counts down from; a new or lost prefix wakes it
@@ -130,11 +192,11 @@ number is its VLAN id; a delegation too small leaves later bridges without, see 
 ## Idempotence and DHCP leases
 
 `apply_all` twice with the same config reports nothing changed. That includes a DHCP WAN:
-`on_dhcp_lease` persists the lease as JSON in `<run_dir>/lease-<link>.json` (0600, tmpfs) before
-converging, and `apply_all` merges a persisted lease that has not expired
+the network daemon persists the lease as JSON in `<run_dir>/netd/lease-<link>.json` (0600, tmpfs)
+before it asks for a converge, and `apply_all` and `apply_leases` merge a persisted lease that has not expired
 (`obtained_at + lease_secs > now`, infinite leases never expire) into the plan with
 `owr_net::dhcp::merge_lease`; without that the second run would delete the lease's address and
-routes. `on_dhcp_lease` publishes only usable DNS servers (not `0.0.0.0`, loopback, multicast,
+routes. `apply_leases` publishes only usable DNS servers (not `0.0.0.0`, loopback, multicast,
 broadcast) to `resolv.conf.auto`; a lease without any keeps the previous file (warning).
 
 ## Known gaps
@@ -148,9 +210,11 @@ broadcast) to `resolv.conf.auto`; a lease without any keeps the previous file (w
 - **Without `wan.ipv6 = dhcpv6` IPv6 is LAN-only (ULA)**: router advertisements carry router
   lifetime 0, so hosts do not use the router as IPv6 default gateway. No `DHCPv6`
   server: DNS is announced with RDNSS only.
-- **netd and apply race**: a lease converge in `netd` and an `apply` from the API can overlap.
-  `netd` reloads the config for every lease event, and the API restarts `owr-netd` when
-  `netd.json` changes, so both converge toward the saved config.
+- **The applier is not confined**, and neither is `boot` (see "The applier"). The `owr`
+  command's `apply` runs outside the applier: started while the applier converges, the two
+  overlap. From the UI and the network daemon that cannot happen any more.
+- **A lease is what the network daemon says it is.** The applier checks that a lease file
+  parses and has not expired, not that a server sent it.
 - **WAN IPv6 is not proven against an ISP** (nor over `PPPoE`). The firewall needs nothing for
   it (`wan.ipv6` does not change a ruleset): the DHCPv6 reply and the ISP's router
   advertisements are accepted on the WAN, LAN to WAN is forwarded for both families, nothing

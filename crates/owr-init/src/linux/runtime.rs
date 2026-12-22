@@ -207,7 +207,7 @@ pub(super) async fn run(cfg: RuntimeConfig) -> Exit {
     let (tx, mut rx) = mpsc::channel::<Msg>(64);
     let (net_events, _) = broadcast::channel::<String>(64);
 
-    match control_sock::bind(&cfg.run_dir.join("init.sock")) {
+    match control_sock::bind(&cfg.run_dir.join(owr_common::paths::INIT_SOCK)) {
         Ok(listener) => {
             tokio::spawn(control_sock::serve(
                 listener,

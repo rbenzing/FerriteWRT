@@ -34,7 +34,7 @@ pub const STATIONS_DEADLINE: Duration = Duration::from_secs(10);
 /// flooding us and the client is treated as desynchronised.
 const MAX_DRAIN: usize = 16;
 /// Directory (next to the hostapd control dir) holding client sockets.
-const CLIENT_DIR_NAME: &str = "hostapd-cli";
+const CLIENT_DIR_NAME: &str = owr_common::paths::HOSTAPD_CLI_DIR;
 /// Client sockets older than this whose owner is gone are removed on connect.
 const STALE_AFTER: Duration = Duration::from_mins(10);
 

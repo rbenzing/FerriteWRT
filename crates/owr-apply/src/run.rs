@@ -8,11 +8,13 @@
 //! that the supervisor (`owr-init`) restarts only the affected daemons; on failure the
 //! error still carries the outcome built so far ([`ApplyError::Partial`]).
 //!
-//! [`apply_all`] is idempotent: the DHCP lease reported earlier by [`on_dhcp_lease`] is
-//! persisted under the run directory and merged back into the plan, so a second run keeps
-//! the lease's address and routes and changes nothing. The DHCP client runs in the network
-//! daemon ([`crate::daemon`]), which reports its leases through [`on_dhcp_lease`] and
-//! [`on_dhcp_lost`].
+//! [`apply_all`] is idempotent: the leases the network daemon ([`crate::daemon`]) keeps in
+//! its own directory are merged back into the plan, so a second run keeps a lease's address
+//! and routes and changes nothing. When a lease changes, the daemon asks for
+//! [`apply_leases`].
+//!
+//! Only one process runs these at a time: `owr-apply boot` at boot, then the applier
+//! (`owr-apply serve`, [`crate::serve`]), which answers one request after the other.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -20,19 +22,16 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use owr_board::Board;
-use owr_common::paths::RUN_DIR;
+use owr_common::paths::{LEASE_DIR, RUN_DIR};
 use owr_config::{Config, LanIpv6};
 use owr_net::NetPlan;
-use owr_net::dhcp::Lease;
-use owr_net::dhcp6::Lease6;
-use serde::Serialize;
 use tracing::{Instrument, error, info, info_span, warn};
 
 use crate::files::{DaemonFiles, FilesError, write_daemon_files_partial};
 use crate::lease::{
-    forget_lease, forget_lease6, load_valid_lease, load_valid_lease6, publish_dns, save_lease,
-    save_lease6, with_persisted_lease, with_persisted_lease6,
+    load_valid_lease, load_valid_lease6, publish_dns, with_persisted_lease, with_persisted_lease6,
 };
+pub use crate::outcome::{ApplyOutcome, LeaseOutcome};
 use crate::steps::{
     Step, apply_steps, critical_links, forwarding_off, is_critical, split_forwarding,
 };
@@ -48,8 +47,10 @@ const FW_BOOTSTRAP_DIR: &str = "fw-bootstrap";
 /// Where the appliers read and write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
-    /// Rendered daemon configs and the persisted DHCP lease (tmpfs).
+    /// Rendered daemon configs (tmpfs).
     pub run_dir: PathBuf,
+    /// The network daemon's directory with the leases it obtained (tmpfs); only read here.
+    pub lease_dir: PathBuf,
     /// The `nft` binary used to load the firewall.
     pub nft_bin: PathBuf,
     /// Written with the hostname; `/proc/sys/kernel/hostname` on a real system.
@@ -62,6 +63,7 @@ impl Default for Paths {
     fn default() -> Self {
         Self {
             run_dir: PathBuf::from(RUN_DIR),
+            lease_dir: Path::new(RUN_DIR).join(LEASE_DIR),
             nft_bin: PathBuf::from("/usr/sbin/nft"),
             hostname_file: PathBuf::from("/proc/sys/kernel/hostname"),
             ula_file: ula::default_path(),
@@ -69,36 +71,7 @@ impl Default for Paths {
     }
 }
 
-/// What [`apply_all`] changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent per-daemon \"files changed\" flags, not a state"
-)]
-pub struct ApplyOutcome {
-    /// Network actions the planner asked for (0 when already converged).
-    pub net_actions: usize,
-    pub fw_changed: bool,
-    /// `(phy, changed)` per radio with a hostapd config.
-    pub hostapd_changed: Vec<(String, bool)>,
-    pub dnsmasq_changed: bool,
-    pub netd_changed: bool,
-    /// pppd's options changed or were removed (restart `pppoe-wan`).
-    pub pppoe_changed: bool,
-    /// Non-fatal problems (hostname, absent sysctls, failed-but-tolerated actions).
-    pub warnings: Vec<String>,
-}
-
-/// What [`on_dhcp_lease`] changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct LeaseOutcome {
-    pub net_actions: usize,
-    /// `resolv.conf.auto` changed; dnsmasq re-reads it on its own, no restart needed.
-    pub resolv_changed: bool,
-    pub warnings: Vec<String>,
-}
-
-/// Failure of [`apply_all`] or [`on_dhcp_lease`].
+/// Failure of [`apply_all`] or [`apply_leases`].
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
     #[error(transparent)]
@@ -124,10 +97,18 @@ pub enum ApplyError {
     },
     #[error("installing signal handlers: {0}")]
     Signal(#[source] io::Error),
-    #[error("the network plan has no DHCP client to attach the lease to")]
-    NoDhcpClient,
-    #[error("the network plan has no DHCPv6 client to attach the prefix lease to")]
-    NoDhcp6Client,
+    #[error("binding {path}: {source}")]
+    Socket {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the network daemon's plan {path}: {source}")]
+    NetdPlan {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     /// `source` stopped [`apply_all`] after `outcome` had been reached: the daemons whose
     /// files changed in `outcome` should still be restarted.
     #[error("{source}")]
@@ -400,129 +381,56 @@ pub async fn apply_all(
 /// one set.
 fn net_with_leases(plans: &Plans, paths: &Paths) -> NetPlan {
     let now = SystemTime::now();
-    let with_v4 = with_persisted_lease(&plans.net, &paths.run_dir, now);
+    let with_v4 = with_persisted_lease(&plans.net, &paths.lease_dir, now);
     with_persisted_lease6(
         &with_v4,
         plans.netd.dhcp6.as_ref(),
         &plans.netd.pd_links,
-        &paths.run_dir,
+        &paths.lease_dir,
         now,
     )
 }
 
-/// A DHCP client reported a lease: persist it (so [`apply_all`] keeps it), merge it into the
-/// network plan (the single-writer hand-off of `owr-net`), converge, and publish the lease's
-/// usable DNS servers to dnsmasq. A lease without usable DNS keeps the previous
-/// `resolv.conf.auto`.
-pub async fn on_dhcp_lease(
+/// The network daemon's leases changed (one was obtained, renewed or lost): converge the
+/// network with the leases that are valid now, which sets the address and routes of a new
+/// lease and removes those of a lost one, and publish their usable DNS servers to dnsmasq.
+/// Without a valid lease, and with leases that carry no usable server, the previous
+/// `resolv.conf.auto` stays: nothing reaches those servers without an address anyway.
+///
+/// The leases are the files in [`Paths::lease_dir`], which only the network daemon writes;
+/// what is in them is all this trusts the daemon with.
+pub async fn apply_leases(
     board: &Board,
     cfg: &Config,
-    lease: Lease,
     paths: &Paths,
 ) -> Result<LeaseOutcome, ApplyError> {
     let plans = plans_for(board, cfg, paths)?;
-    let spec = plans
-        .net
-        .dhcp_clients
-        .first()
-        .ok_or(ApplyError::NoDhcpClient)?;
-    save_lease(&paths.run_dir, &spec.link, &lease)?;
-    let merged = net_with_leases(&plans, paths);
     // Forwarding is owned by apply_all (it may have been switched off on purpose).
-    let (merged, _) = split_forwarding(&merged);
-
-    let (net_actions, mut warnings) = converge_net(&merged, &critical_links(&plans))
-        .instrument(info_span!("network_lease"))
-        .await?;
-    let v6 = plans
-        .netd
-        .dhcp6
-        .as_ref()
-        .and_then(|c| load_valid_lease6(&paths.run_dir, &c.link, SystemTime::now()));
-    let (resolv_changed, warning) = publish_dns(&paths.run_dir, Some(&lease), v6.as_ref())?;
-    warnings.extend(warning);
-    Ok(LeaseOutcome {
-        net_actions,
-        resolv_changed,
-        warnings,
-    })
-}
-
-/// The DHCP client lost its lease (NAK or expiry): forget the persisted lease and converge
-/// the plan without it, which removes the lease's address and routes. `resolv.conf.auto`
-/// keeps the last servers; nothing reaches them without an address anyway.
-pub async fn on_dhcp_lost(
-    board: &Board,
-    cfg: &Config,
-    paths: &Paths,
-) -> Result<LeaseOutcome, ApplyError> {
-    let plans = plans_for(board, cfg, paths)?;
-    let spec = plans
-        .net
-        .dhcp_clients
-        .first()
-        .ok_or(ApplyError::NoDhcpClient)?;
-    forget_lease(&paths.run_dir, &spec.link)?;
     let (net, _) = split_forwarding(&net_with_leases(&plans, paths));
-    let (net_actions, warnings) = converge_net(&net, &critical_links(&plans))
-        .instrument(info_span!("network_lease_lost"))
+    let (net_actions, mut warnings) = converge_net(&net, &critical_links(&plans))
+        .instrument(info_span!("network_leases"))
         .await?;
-    Ok(LeaseOutcome {
-        net_actions,
-        resolv_changed: false,
-        warnings,
-    })
-}
-
-/// The `DHCPv6` client was delegated a prefix (or had it renewed): persist the lease, merge the
-/// router's address on every bridge's /64 into the network plan together with the `DHCPv4`
-/// lease, converge, and publish the DNS servers of both leases. The caller tells the router
-/// advertisements ([`crate::pd::assign`] gives the shares).
-pub async fn on_dhcp6_lease(
-    board: &Board,
-    cfg: &Config,
-    lease: Lease6,
-    paths: &Paths,
-) -> Result<LeaseOutcome, ApplyError> {
-    let plans = plans_for(board, cfg, paths)?;
-    let spec = plans.netd.dhcp6.as_ref().ok_or(ApplyError::NoDhcp6Client)?;
-    save_lease6(&paths.run_dir, &spec.link, &lease)?;
-    // Forwarding is owned by apply_all (it may have been switched off on purpose).
-    let (merged, _) = split_forwarding(&net_with_leases(&plans, paths));
-    let (net_actions, mut warnings) = converge_net(&merged, &critical_links(&plans))
-        .instrument(info_span!("network_lease6"))
-        .await?;
+    let now = SystemTime::now();
     let v4 = plans
         .net
         .dhcp_clients
         .first()
-        .and_then(|c| load_valid_lease(&paths.run_dir, &c.link, SystemTime::now()));
-    let (resolv_changed, warning) = publish_dns(&paths.run_dir, v4.as_ref(), Some(&lease))?;
-    warnings.extend(warning);
+        .and_then(|c| load_valid_lease(&paths.lease_dir, &c.link, now));
+    let v6 = plans
+        .netd
+        .dhcp6
+        .as_ref()
+        .and_then(|c| load_valid_lease6(&paths.lease_dir, &c.link, now));
+    let resolv_changed = if v4.is_none() && v6.is_none() {
+        false
+    } else {
+        let (changed, warning) = publish_dns(&paths.run_dir, v4.as_ref(), v6.as_ref())?;
+        warnings.extend(warning);
+        changed
+    };
     Ok(LeaseOutcome {
         net_actions,
         resolv_changed,
-        warnings,
-    })
-}
-
-/// The `DHCPv6` client lost its delegation: forget the persisted lease and converge the plan
-/// without it, which removes the global addresses of the bridges (the `DHCPv4` lease stays).
-pub async fn on_dhcp6_lost(
-    board: &Board,
-    cfg: &Config,
-    paths: &Paths,
-) -> Result<LeaseOutcome, ApplyError> {
-    let plans = plans_for(board, cfg, paths)?;
-    let spec = plans.netd.dhcp6.as_ref().ok_or(ApplyError::NoDhcp6Client)?;
-    forget_lease6(&paths.run_dir, &spec.link)?;
-    let (net, _) = split_forwarding(&net_with_leases(&plans, paths));
-    let (net_actions, warnings) = converge_net(&net, &critical_links(&plans))
-        .instrument(info_span!("network_lease6_lost"))
-        .await?;
-    Ok(LeaseOutcome {
-        net_actions,
-        resolv_changed: false,
         warnings,
     })
 }

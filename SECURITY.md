@@ -55,17 +55,49 @@ kernel or the kept C daemons, and side channels on the SoC.
   strong, ARM64 pointer authentication and userspace BTI, zeroed stack variables,
   init-on-alloc, seccomp, Landlock +
   Yama, hardened usercopy/freelists, KASLR, no `/dev/mem`, no `/proc/kcore`, no kexec.
-- **Confined network daemons** (`crates/owr-init/src/sandbox.rs`): dnsmasq, pppd (PPPoE WAN) and
-  hostapd start through `owr-init --sandbox`, which before `exec` reduces the capability
+- **Confined network daemons** (`crates/owr-init/src/sandbox.rs`): dnsmasq, pppd (PPPoE WAN),
+  hostapd, the management API `owr-api` and the network daemon `owr-netd` start through
+  `owr-init --sandbox`, which before `exec` reduces the capability
   bounding set to what each needs (network administration, raw sockets, low ports;
   dnsmasq also its user switch), sets `no_new_privs`, restricts the file system with
   Landlock to the system directories, its rendered config and its own state files
-  (`/etc/ferritewrt`, the data partition and block devices are unreachable), and denies
+  (`/etc/ferritewrt`, the data partition and block devices are unreachable; dnsmasq reads
+  the directory with the upstream DNS list, which is replaced while it runs), and denies
   module loading, mounts, kexec, reboot, ptrace, bpf, `io_uring`, keyrings and clock
   changes with seccomp. Untested on hardware; `/etc/ferritewrt/sandbox.off` disables it.
-  `owr-api`, `owr-apply` and the network daemon `owr-netd` (Rust, need broad network and
-  file access; `owr-netd` parses DHCP replies from the WAN and router solicitations from
-  the LAN) are not confined yet.
+- **Privilege separation**: the processes that read what the network sends cannot change
+  the router. `owr-api` (HTTPS requests) keeps one capability, binding its port; it reads
+  the settings and writes only its TLS files, its audit log and its directory in
+  `/run/ferritewrt`. `owr-netd` (DHCP replies from the WAN, router solicitations from the
+  LAN) has raw sockets but no network administration, reads its plan and never the
+  settings, and writes only its leases. Settings and the system are changed by one other
+  process, the applier (`owr-applyd`), which takes three words over a socket and no
+  content: it installs what the API staged in the API's own directory after checking it
+  again itself, and converges the network with the leases in the network daemon's
+  directory. Taking over `owr-api` therefore yields what an administrator of the UI can do
+  (settings that pass validation, a signed upgrade, a reboot), and not a root shell's reach:
+  no firewall ruleset of its choosing, no write to `config.toml` behind the checks, no
+  `sandbox.off`, no `ssh.enabled`. Limits of this, all open:
+  - The applier and `owr-apply boot` are not confined (`docs/ROADMAP.md`, phase 2).
+  - **Init's control socket does not check who asks.** Every confined daemon runs as
+    uid 0, and the two control sockets (`init.sock`, `apply.sock`) are open to uid 0. A
+    taken-over dnsmasq, hostapd, pppd or `owr-netd` can therefore ask init for anything the
+    management API can ask: read the journal, restart a service, reboot, power off, and
+    install firmware from a directory it names. Init installs only a release signed with
+    the release key, but a daemon that can write a directory (hostapd, `owr-netd`) could
+    put a genuine release there, an older one included, and ask for it with the settings
+    wiped; the router then starts without an administrator, and whoever reaches the UI
+    first sets one. The same applies to a release the administrator uploaded and has not
+    installed yet. This is the largest hole left in the model, and it is in v0.3.0 too
+    (dnsmasq, hostapd, pppd). Closing it needs init to know who asks: separate users for
+    the daemons, or a secret only the API and unconfined processes can read. Of the
+    applier, such a daemon can only ask it to apply again; it cannot make it install
+    settings, which need a file in the API's directory.
+  - `owr-netd` decides which lease the router believes: taken over, it can give the WAN an
+    address, routes and DNS servers of its choosing, as a hostile DHCP server on the WAN
+    already can.
+  - The `owr` command of the rescue shell writes the settings directly: a root shell is
+    outside this model.
 - **No shell in the control plane**: nothing in FerriteWRT spawns a shell or interprets
   strings as commands; daemons are exec'd directly with cleared environments.
 - **No package manager**: the image is immutable; updates are whole signed images.

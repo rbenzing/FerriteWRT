@@ -20,7 +20,9 @@ blocks) and country (no 2.4 GHz channels 12-13 in `US`).
 Parse errors name the field path but never echo the offending value. `Store::save`/`load` check
 the config only against itself; use `save_for`/`load_for`/`load_or_default` to also check it against
 the board. The file is created 0600 in a 0700 directory, capped at 1 MiB on load, and an older
-schema is migrated and rewritten on load.
+schema is migrated and rewritten on load. `read_for` reads like `load_for` and never touches the
+file (no mode change, no rewrite of a migrated schema): it is what a process without write access
+uses, the management API under its sandbox.
 
 Annotated Flint 2 example (parsed and validated by the unit tests):
 

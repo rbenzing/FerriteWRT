@@ -1,8 +1,9 @@
 #![cfg(test)]
-//! `RealBackend` against a temp directory: a board and config on disk, a fake init control
-//! socket, a recording no-op applier. Nothing here touches netlink, nft or hostapd, except
-//! that `network_status` / `wireless_status` open a read-only netlink dump and look for
-//! (absent) hostapd sockets.
+//! `RealBackend` against a temp directory laid out like the router: a board and settings
+//! on disk, a fake init control socket, and the applier service itself
+//! (`owr_apply::serve`) on its socket, with a system that records in place of the router.
+//! Nothing here touches netlink, nft or hostapd, except that `network_status` /
+//! `wireless_status` open a read-only netlink dump and look for (absent) hostapd sockets.
 
 #![cfg(target_os = "linux")]
 
@@ -15,13 +16,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use owr_api::SystemBackend;
 use owr_api::dto::{BackendError, Role, ServiceAction, UserInfo};
 use owr_api::password::hash_password;
-use owr_api::real::{Applier, RealBackend, RealConfig};
-use owr_api::{BoxFuture, SystemBackend};
-use owr_apply::run::{ApplyError, ApplyOutcome};
+use owr_api::real::{RealBackend, RealConfig};
+use owr_apply::applier::{Applied, Ctx, System};
+use owr_apply::outcome::{ApplyOutcome, LeaseOutcome};
+use owr_apply::serve::{bind, restart_all, serve};
 use owr_board::Board;
 use owr_config::{Config, Store};
+use owr_init::linux::restrict_files;
+use owr_init::sandbox::{Roots, profile_in};
+use owr_init::services::API_SERVICE;
 use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery";
@@ -146,8 +152,9 @@ impl Drop for FakeInit {
     }
 }
 
-// ------------------------------------------------------------ recording applier
+// ------------------------------------------------------------------ applier
 
+/// What applying comes to.
 #[derive(Debug, Clone)]
 enum Mode {
     Ok(ApplyOutcome),
@@ -155,34 +162,103 @@ enum Mode {
     Fail,
 }
 
-#[derive(Debug)]
-struct RecordingApplier {
+/// The system the applier changes: applies are recorded, restarts go to init's socket as
+/// they do on the router.
+struct RecordingSystem {
     mode: Mode,
-    calls: Mutex<Vec<Config>>,
+    init_sock: PathBuf,
+    applied: Mutex<Vec<Config>>,
 }
 
-impl RecordingApplier {
-    fn calls(&self) -> Vec<Config> {
-        self.calls.lock().unwrap().clone()
+impl System for RecordingSystem {
+    fn apply(&self, _board: &Board, cfg: &Config) -> impl Future<Output = Applied> {
+        self.applied.lock().unwrap().push(cfg.clone());
+        let failed = || Some("the kernel refused".to_owned());
+        std::future::ready(match &self.mode {
+            Mode::Ok(o) => Applied {
+                outcome: Some(o.clone()),
+                error: None,
+            },
+            Mode::Partial(o) => Applied {
+                outcome: Some(o.clone()),
+                error: failed(),
+            },
+            Mode::Fail => Applied {
+                outcome: None,
+                error: failed(),
+            },
+        })
+    }
+
+    fn leases(
+        &self,
+        _board: &Board,
+        _cfg: &Config,
+    ) -> impl Future<Output = Result<LeaseOutcome, String>> {
+        std::future::ready(Ok(LeaseOutcome::default()))
+    }
+
+    fn restart(&self, services: &[String]) -> impl Future<Output = Vec<String>> {
+        std::future::ready(restart_all(&self.init_sock, services))
     }
 }
 
-impl Applier for RecordingApplier {
-    fn apply<'a>(
-        &'a self,
-        _board: &'a Board,
-        cfg: &'a Config,
-    ) -> BoxFuture<'a, Result<ApplyOutcome, ApplyError>> {
-        self.calls.lock().unwrap().push(cfg.clone());
-        let result = match &self.mode {
-            Mode::Ok(o) => Ok(o.clone()),
-            Mode::Partial(o) => Err(ApplyError::Partial {
-                outcome: Box::new(o.clone()),
-                source: Box::new(ApplyError::NoDhcpClient),
-            }),
-            Mode::Fail => Err(ApplyError::NoDhcpClient),
-        };
-        Box::pin(std::future::ready(result))
+/// The applier service on its socket, in a thread of its own.
+struct TestApplier {
+    system: Arc<RecordingSystem>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl TestApplier {
+    fn start(ctx: Ctx, sock: PathBuf, system: RecordingSystem) -> Self {
+        let system = Arc::new(system);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn({
+            let system = Arc::clone(&system);
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let listener = bind(&sock).unwrap();
+                    ready_tx.send(()).unwrap();
+                    serve(listener, &ctx, &*system, async {
+                        let _ = stopped.await;
+                    })
+                    .await;
+                });
+            }
+        });
+        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        Self {
+            system,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    /// The settings the applier was asked to apply.
+    fn calls(&self) -> Vec<Config> {
+        self.system.applied.lock().unwrap().clone()
+    }
+
+    /// Stop answering: the applier is down.
+    fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for TestApplier {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -194,7 +270,7 @@ struct Fixture {
     board: Board,
     backend: RealBackend,
     init: Option<FakeInit>,
-    applier: Arc<RecordingApplier>,
+    applier: TestApplier,
 }
 
 fn user(name: &str, role: owr_config::Role, enabled: bool, hash: String) -> owr_config::User {
@@ -235,11 +311,14 @@ fn changed_outcome() -> ApplyOutcome {
 fn fixture_with(mode: Mode, init: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let run_dir = dir.path().join("run");
-    std::fs::create_dir_all(&run_dir).unwrap();
+    let etc = dir.path().join("etc");
     let mut cfg = RealConfig::with_run_dir(&run_dir);
-    cfg.board_path = dir.path().join("board.toml");
-    cfg.config_path = dir.path().join("etc").join("config.toml");
+    cfg.board_path = etc.join("board.toml");
+    cfg.config_path = etc.join("config.toml");
     cfg.release_key = dir.path().join("release.pub");
+    // The API's own directory is made for it before it starts (see owr-init's sandbox).
+    std::fs::create_dir_all(cfg.staged.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&etc).unwrap();
     std::fs::write(&cfg.board_path, owr_board::GL_MT6000_TOML).unwrap();
     let board = Board::load(&cfg.board_path).unwrap();
 
@@ -254,11 +333,20 @@ fn fixture_with(mode: Mode, init: bool) -> Fixture {
         .unwrap();
 
     let init = init.then(|| FakeInit::start(&cfg.init_sock));
-    let applier = Arc::new(RecordingApplier {
-        mode,
-        calls: Mutex::new(Vec::new()),
-    });
-    let backend = RealBackend::with_applier(cfg.clone(), board.clone(), applier.clone());
+    let applier = TestApplier::start(
+        Ctx {
+            board: board.clone(),
+            store: Store::new(&cfg.config_path),
+            staged: cfg.staged.clone(),
+        },
+        cfg.apply_sock.clone(),
+        RecordingSystem {
+            mode,
+            init_sock: cfg.init_sock.clone(),
+            applied: Mutex::new(Vec::new()),
+        },
+    );
+    let backend = RealBackend::with_board(cfg.clone(), board.clone());
     Fixture {
         dir,
         cfg,
@@ -276,7 +364,7 @@ fn fixture() -> Fixture {
 impl Fixture {
     fn stored(&self) -> Config {
         Store::new(&self.cfg.config_path)
-            .load_for(&self.board)
+            .read_for(&self.board)
             .unwrap()
     }
 
@@ -668,6 +756,10 @@ async fn save_config_persists_applies_and_restarts_changed_daemons() {
     let calls = f.applier.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].system.hostname, "flint2");
+    assert!(
+        !f.cfg.staged.exists(),
+        "nothing stays staged after a commit"
+    );
     // the redacted placeholders were replaced by the stored secrets
     let stored = f.stored();
     assert_eq!(stored.system.hostname, "flint2");
@@ -771,6 +863,55 @@ async fn a_failed_apply_is_an_internal_error_but_partial_changes_still_restart()
     assert_eq!(f.requests().len(), 0);
 }
 
+/// Without the applier nothing can be saved: the API has no other way to the settings.
+#[tokio::test]
+async fn without_the_applier_nothing_is_saved_and_nothing_stays_staged() {
+    let mut f = fixture();
+    let before = f.file();
+    f.applier.stop();
+
+    let doc = edited_hostname(&f, "unheard").await;
+    let err = f.backend.save_config(doc, "tester").await.unwrap_err();
+    assert!(matches!(err, BackendError::Unavailable(_)), "{err:?}");
+    let err = f
+        .backend
+        .set_user(
+            info("second", Role::Admin, true),
+            Some(hash(OTHER_PASSWORD)),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BackendError::Unavailable(_)), "{err:?}");
+
+    assert_eq!(f.file(), before);
+    assert_eq!(f.requests().len(), 0);
+    assert!(
+        !f.cfg.staged.exists(),
+        "settings nobody confirmed must not be there for a later commit"
+    );
+}
+
+/// Users are stored without applying anything: they change nothing in the system.
+#[tokio::test]
+async fn a_user_edit_installs_without_applying() {
+    let f = fixture();
+    f.backend
+        .set_user(
+            info("second", Role::Admin, true),
+            Some(hash(OTHER_PASSWORD)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.stored().users.len(), 3);
+    assert_eq!(
+        f.applier.calls().len(),
+        0,
+        "users change nothing in the system"
+    );
+    assert_eq!(f.requests().len(), 0);
+    assert!(!f.cfg.staged.exists());
+}
+
 #[tokio::test]
 async fn restart_problems_become_warnings() {
     // init knows hostapd-phy0 and dnsmasq only; the outcome also asks for owr-netd + phy1
@@ -796,6 +937,143 @@ async fn restart_problems_become_warnings() {
             .any(|w| w.contains("init control socket unavailable")),
         "{:?}",
         report.warnings
+    );
+}
+
+// ------------------------------------------------------------ under the sandbox
+
+/// With this set, a kernel without Landlock fails the tests that need it (CI sets it, so a
+/// passing run there is a run in which Landlock was enforced).
+const REQUIRE_LANDLOCK_ENV: &str = "OWR_REQUIRE_LANDLOCK";
+
+/// Restrict the calling thread, and every thread it starts, to the files `owr-init` leaves
+/// the API on the router, with the fixture's directories in place of `/etc/ferritewrt` and
+/// `/run/ferritewrt`. `false` where the kernel has no Landlock.
+fn confine_as_the_api(f: &Fixture) -> bool {
+    let text = |p: PathBuf| p.to_string_lossy().into_owned();
+    let roots = Roots {
+        config_dir: text(f.path("etc")),
+        run_dir: text(f.cfg.run_dir.clone()),
+    };
+    let enforced = restrict_files(&profile_in(API_SERVICE, &roots).unwrap()).unwrap();
+    assert!(
+        enforced || std::env::var_os(REQUIRE_LANDLOCK_ENV).is_none(),
+        "this kernel has no Landlock"
+    );
+    enforced
+}
+
+fn said<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<(), String> {
+    result.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The API's own code under the API's own sandbox profile. Whatever it is made to do, it
+/// cannot change the settings, the board, the switches next to them or a file another
+/// daemon runs with: the kernel refuses. Settings change in one way only, by staging them
+/// and asking the applier, and the file the applier then puts in place is one it can read.
+///
+/// Landlock restricts the calling thread and what it starts: the applier and init of the
+/// fixture run in threads started before, unrestricted, as on the router. Needs no root.
+#[test]
+fn confined_as_on_the_router_the_api_changes_settings_only_through_the_applier() {
+    let f = fixture();
+    let etc = f.path("etc");
+    let run = f.cfg.run_dir.clone();
+    let leases = run.join(owr_common::paths::LEASE_DIR);
+    std::fs::create_dir(&leases).unwrap();
+    std::fs::write(run.join("dnsmasq.conf"), "as rendered").unwrap();
+    let before = f.file();
+
+    let confined = std::thread::scope(|scope| {
+        let confined = scope.spawn(|| {
+            if !confine_as_the_api(&f) {
+                return false;
+            }
+            let write = |path: PathBuf| said(std::fs::write(path, "x"));
+            let attempts = [
+                (
+                    "replacing the settings",
+                    said(owr_common::atomic_write(&f.cfg.config_path, b"x", 0o600)),
+                ),
+                ("writing the settings", write(f.cfg.config_path.clone())),
+                (
+                    "removing the settings",
+                    said(std::fs::remove_file(&f.cfg.config_path)),
+                ),
+                ("writing the board", write(f.cfg.board_path.clone())),
+                ("switching the sandbox off", write(etc.join("sandbox.off"))),
+                ("enabling SSH", write(etc.join("ssh.enabled"))),
+                (
+                    "making a directory in the settings directory",
+                    said(std::fs::create_dir(etc.join("new"))),
+                ),
+                (
+                    "writing a daemon's configuration",
+                    write(run.join("dnsmasq.conf")),
+                ),
+                (
+                    "writing the network daemon's plan",
+                    write(run.join(owr_common::paths::NETD_PLAN)),
+                ),
+                ("writing a lease", write(leases.join("lease-eth1.json"))),
+                (
+                    "removing the applier's socket",
+                    said(std::fs::remove_file(&f.cfg.apply_sock)),
+                ),
+            ];
+            for (what, result) in attempts {
+                let refused = matches!(&result, Err(e) if e.contains("ermission denied"));
+                assert!(refused, "{what}: {result:?}");
+            }
+            assert_eq!(f.file(), before);
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let doc = edited_hostname(&f, "confined").await;
+                let report = f.backend.save_config(doc, "tester").await.unwrap();
+                assert!(report.changed, "{report:?}");
+                // The applier replaced the file; the one in its place is readable too.
+                let shown = f.backend.config().await.unwrap();
+                assert_eq!(shown["system"]["hostname"], "confined");
+                f.backend
+                    .set_user(
+                        info("second", Role::Admin, true),
+                        Some(hash(OTHER_PASSWORD)),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(f.backend.users().await.unwrap().len(), 3);
+            });
+
+            // Its own directories: the pid file, uploads, the certificate, the audit log
+            // and its rotation.
+            let api = run.join(owr_common::paths::API_DIR);
+            std::fs::write(api.join("owr-api.pid"), "1").unwrap();
+            let upload = api.join("upgrade-upload");
+            std::fs::create_dir_all(upload.join("part")).unwrap();
+            std::fs::remove_dir_all(&upload).unwrap();
+            owr_common::atomic_write(&etc.join("tls").join("key.pem"), b"key", 0o600).unwrap();
+            let audit = etc.join("audit");
+            std::fs::write(audit.join("audit.log"), "a").unwrap();
+            std::fs::rename(audit.join("audit.log"), audit.join("audit.log.1")).unwrap();
+            std::fs::write(audit.join("audit.log"), "b").unwrap();
+            true
+        });
+        confined.join().unwrap()
+    });
+    if !confined {
+        return;
+    }
+    let stored = f.stored();
+    assert_eq!(stored.system.hostname, "confined");
+    assert_eq!(stored.users.len(), 3);
+    assert_eq!(f.applier.calls().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(run.join("dnsmasq.conf")).unwrap(),
+        "as rendered"
     );
 }
 
@@ -875,18 +1153,34 @@ async fn restore_rejects_garbage_and_oversized_input() {
     assert_eq!(f.applier.calls().len(), 0);
 }
 
+/// On a first boot the settings are written by `owr-apply boot`. The API only reads: until
+/// the file is there, starting says so (the binary waits for it) and writes nothing.
 #[tokio::test]
-async fn startup_writes_defaults_on_first_boot() {
+async fn startup_never_writes_the_settings() {
     let f = fixture();
-    let fresh = f.path("fresh-config.toml");
+    let fresh = f.path("etc/fresh-config.toml");
     let mut cfg = f.cfg.clone();
     cfg.config_path = fresh.clone();
-    let backend = RealBackend::with_applier(cfg, f.board.clone(), f.applier.clone());
+    let backend = RealBackend::with_board(cfg, f.board.clone());
+    let err = backend.startup().unwrap_err();
+    assert!(
+        matches!(&err, owr_config::ConfigError::Io { source, .. }
+            if source.kind() == std::io::ErrorKind::NotFound),
+        "{err:?}"
+    );
     assert!(!fresh.exists());
+}
+
+#[tokio::test]
+async fn the_first_user_must_be_an_enabled_admin() {
+    let f = fixture();
+    // The settings of a first boot, as `owr-apply boot` writes them: no users yet.
+    Store::new(&f.cfg.config_path)
+        .save_for(&Config::defaults_for(&f.board), &f.board)
+        .unwrap();
+    let backend = &f.backend;
     let info = backend.startup().unwrap();
-    assert!(fresh.exists());
     assert_eq!(info.lan_ipv4.to_string(), "192.168.8.1");
-    // no users yet: the first one must be an enabled admin
     let err = backend
         .set_user(
             UserInfo {
@@ -910,6 +1204,7 @@ async fn startup_writes_defaults_on_first_boot() {
         )
         .await
         .unwrap();
+    assert_eq!(f.stored().users.len(), 1);
 }
 
 // ------------------------------------------------------------------- upgrade

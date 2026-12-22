@@ -116,41 +116,57 @@ so a stale session cannot revert a role edit); `restore` may not remove the last
 ## Production wiring (`src/real.rs`, Linux only)
 
 ```
-owr-api [--bind ADDR] [--tls-dir D] [--run-dir D] [--init-sock P] [--nft P] [--board P] [--config P] [--ui-dir D]
+owr-api [--bind ADDR] [--tls-dir D] [--run-dir D] [--init-sock P] [--board P] [--config P] [--ui-dir D]
 ```
 
 Defaults come from `owr_common::paths`: board `/etc/ferritewrt/board.toml`, config `/etc/ferritewrt/config.toml`,
-run dir `/run/ferritewrt` (init socket `<run>/init.sock`, leases `<run>/dhcp.leases`, hostapd sockets
-`<run>/hostapd`, firmware uploads `<run>/upgrade-upload`, emptied at start, pid file `<run>/owr-api.pid`), release key
-`/usr/share/ferritewrt/release.pub`, TLS dir `/etc/ferritewrt/tls`, audit log `/etc/ferritewrt/audit.log`, nft `/usr/sbin/nft`.
-Startup: load the board; load the config (writes the board defaults if there is none, like `owr-apply boot`);
+run dir `/run/ferritewrt` (init socket `<run>/init.sock`, applier socket `<run>/apply.sock`, leases `<run>/dhcp.leases`,
+hostapd sockets `<run>/hostapd`; its own directory `<run>/api` with the pid file `owr-api.pid`, the staged settings
+`staged-config.toml` and the firmware uploads `upgrade-upload`, the last two emptied at start), release key
+`/usr/share/ferritewrt/release.pub`, TLS dir `/etc/ferritewrt/tls`, audit log `/etc/ferritewrt/audit/audit.log`.
+
+On the router the API runs confined (`owr-init --sandbox owr-api`, profile in `owr-init`'s `sandbox.rs`): one
+capability (binding its port), read access to `/etc/ferritewrt` and `/run/ferritewrt`, write access to its four
+directories (`tls`, `audit`, `<run>/api`, `<run>/hostapd-cli`). It changes nothing in the system itself. A change of
+the settings is validated, written to `<run>/api/staged-config.toml` (0600) and handed to the applier
+(`owr-apply serve`) with one word over its socket: `commit` (install, apply, restart the daemons whose files
+changed) or `store` (install only: user edits). The applier checks the staged settings again and writes
+`config.toml`; its answer says what was installed, what changed and what went wrong. The staged file is removed
+afterwards, whatever the answer. Without the applier a save answers 503 and nothing changes.
+
+Startup: load the board; read the settings (never written here: on a first boot `owr-apply boot` writes the
+defaults, and the API waits up to a minute for the file);
 `bind` defaults to `network.lan.ipv4` host address on `services.api.port` (443), or `0.0.0.0:443` with a warning
 when the config is unusable; the certificate is created in `--tls-dir` with the LAN address and the hostname as
 extra SANs and its SHA-256 fingerprint is printed; the session TTL is `services.api.session_ttl`.
-Once the TLS files load and the address is bound, the process id is written to `<run>/owr-api.pid`: `owr-init` reads it as the API's
+Once the TLS files load and the address is bound, the process id is written to `<run>/api/owr-api.pid`: `owr-init` reads it as the API's
 health check, and a boot counts as running only then. The LAN address exists once `owr-apply boot` has configured
 the network; started before that, `owr-api` says so once and tries the bind again every 250 ms until the system has
 the address (with `--dev` and `--bind` too: Ctrl-C ends the wait). Any other bind error (address in use, no
 permission) ends the start with an error.
 
-`RealBackend::new(RealConfig { board_path, config_path, run_dir, init_sock, nft_bin, leases_file,
+`RealBackend::new(RealConfig { board_path, config_path, run_dir, init_sock, apply_sock, staged, leases_file,
 hostapd_ctrl_dir, release_key })` implements `SystemBackend`:
 
 | call | how |
 |---|---|
 | `board`, `status` | loaded board as JSON; `/proc/{sys/kernel/hostname,uptime,loadavg,meminfo}`, CPU temperature from the thermal zones (first zone typed `cpu*`, else the first readable), firmware `{CARGO_PKG_VERSION, $OWR_BUILD or "dev"}` |
-| `config`, `validate_config` | `Store::load_for` -> `owr_config::redact`; validation = schema (serde errors sanitised) + `validate_against(board)` + `owr_apply::build_plans` (so what cannot be applied is rejected before saving) + leftover `"***"` placeholders |
-| `save_config` | unredact against the stored config (`secrets` module, shared with the mock), validate (the only validation of a `PUT /config`: the route does not validate first), `Store::save_for`, `Applier::apply` (production: `owr_apply::run::apply_all`), then `InitClient::restart` for `hostapd-<phy>` / `dnsmasq` / `owr-netd` whose files changed. The `users` section is ignored with a warning (use `/users`). Restart problems (unknown service, init down) are warnings; an apply error is `Internal` (details logged; a partial outcome is summarised and its daemons are still restarted), the config stays saved |
+| `config`, `validate_config` | `Store::read_for` (reads only) -> `owr_config::redact`; validation = schema (serde errors sanitised) + `validate_against(board)` + `owr_apply::build_plans` (so what cannot be applied is rejected before saving) + leftover `"***"` placeholders |
+| `save_config` | unredact against the stored config (`secrets` module, shared with the mock), validate (the only validation of a `PUT /config`: the route does not validate first), stage, then `commit` to the applier, which installs the settings, applies them (`owr_apply::run::apply_all`) and asks init to restart `hostapd-<phy>` / `dnsmasq` / `owr-netd` / `pppoe-wan` whose files changed. The `users` section is ignored with a warning (use `/users`). Restart problems (unknown service, init down) are warnings; an apply error is `Internal` (details logged; a partial outcome is summarised and its daemons are still restarted), the config stays saved; no applier is `Unavailable` and nothing is saved |
 | `restore`, `backup` | raw `config.toml` bytes; restore = `Config::from_toml_str` + board validation + mapping check + at least one enabled admin, then save/apply/restart as above |
-| `network_status` | one rtnetlink dump (`owr_net::linux::observe`): board ports with their role, plus bridges; WAN from the persisted lease `<run>/lease-<wan netdev>.json` (DHCP) or the config (static), else the observed address and default route |
+| `network_status` | one rtnetlink dump (`owr_net::linux::observe`): board ports with their role, plus bridges; WAN from the persisted lease `<run>/netd/lease-<wan netdev>.json` (DHCP) or the config (static), else the observed address and default route |
 | `wireless_status` | every configured radio; per AP (`wlan<N>`, `wlan<N>-<k>`) hostapd `STATUS` + stations over the control sockets (blocking, in `spawn_blocking`); hostnames from the lease file by MAC |
 | `dhcp_leases` | dnsmasq lease file, IPv4 lines only, at most 4096 lines |
 | `firewall_preview` | `build_plans` -> `owr_fw::render` |
 | `logs`, `services`, `service_action`, `reboot` | `owr_init::client::InitClient` (journal timestamps are converted from boot-relative to wall-clock milliseconds) |
 | `upgrade_check` | `owr_upgrade::bundle::verify` (in `spawn_blocking`: it hashes the image) against `release_key`, the board id/profile and `CARGO_PKG_VERSION`; `BundleError` -> `Refused`, an unreadable key -> `Internal` |
 | `upgrade` | `InitClient::upgrade` with the upload dir; `ClientError::Refused` -> `Refused`, init down -> `Unavailable` |
-| users | stored in `config.toml`; `set_user`/`set_password`/`delete_user` read-modify-write under the same mutex as `save_config`/`restore` and refuse to leave no enabled admin; `verify_password` runs Argon2id in `spawn_blocking` against the stored hash (dummy hash for unknown users) |
+| users | stored in `config.toml`; `set_user`/`set_password`/`delete_user` read-modify-write under the same mutex as `save_config`/`restore`, refuse to leave no enabled admin, and have the applier install the result without applying (`store`); `verify_password` runs Argon2id in `spawn_blocking` against the stored hash (dummy hash for unknown users) |
 
 The pure parts (`procfs`: /proc and lease parsers; `view`: observed state -> DTOs; `document`, `secrets`)
-are tested on every host; `tests/real.rs` runs `RealBackend` on Linux against a temp dir, a fake init socket
-and a recording no-op `Applier` (`save_config` is not run against netlink/nft in tests).
+are tested on every host; `tests/real.rs` runs `RealBackend` on Linux against a temp dir laid out like the
+router, a fake init socket and the applier service itself on its socket, with a system that records in place of
+netlink and nft. One test runs the backend under the API's real sandbox profile (Landlock, no root needed): every
+write outside its directories is refused by the kernel, a save through the applier works, and the settings file
+the applier put in place is readable. `tests/pid_file.rs` starts the binary: it waits for a settings file that is
+not there yet and never writes one.

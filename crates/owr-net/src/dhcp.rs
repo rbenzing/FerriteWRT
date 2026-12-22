@@ -43,6 +43,14 @@ pub const CLIENT_PORT: u16 = 68;
 const MAX_TEXT_OPTION: usize = 64;
 const RECV_BUF: usize = 2048;
 const MIN_RENEW_INTERVAL: Duration = Duration::from_secs(60);
+/// Shortest lease that is honoured, in seconds; a shorter one counts as this long (other
+/// clients do the same, udhcpc among them). With [`MIN_T1_SECS`] it bounds how often a
+/// server can make the client renew: without a floor, a server granting leases of a second
+/// has the client renew, and the network converge, as fast as it answers.
+const MIN_LEASE_SECS: u32 = 60;
+/// Earliest renewal after a lease was obtained, in seconds. Renewal times below it are
+/// ignored and derived from the lease time.
+const MIN_T1_SECS: u32 = 30;
 const REQUEST_ATTEMPTS: u32 = 4;
 /// `lease_secs` value meaning "infinite" (RFC 2131 section 3.3).
 pub const INFINITE_LEASE: u32 = u32::MAX;
@@ -158,12 +166,14 @@ impl Lease {
             })
             .collect();
 
+        // A server must not be able to make the client renew as fast as it answers.
+        let lease_secs = lease_secs.max(MIN_LEASE_SECS);
         let default_t1 = lease_secs / 2;
         let default_t2 =
             u32::try_from(u64::from(lease_secs).saturating_mul(7) / 8).unwrap_or(INFINITE_LEASE);
         let (t1, t2) = match (o.t1, o.t2) {
-            (Some(t1), Some(t2)) if 0 < t1 && t1 < t2 && t2 < lease_secs => (t1, t2),
-            (Some(t1), None) if 0 < t1 && t1 < default_t2 => (t1, default_t2),
+            (Some(t1), Some(t2)) if MIN_T1_SECS <= t1 && t1 < t2 && t2 < lease_secs => (t1, t2),
+            (Some(t1), None) if MIN_T1_SECS <= t1 && t1 < default_t2 => (t1, default_t2),
             _ => (default_t1, default_t2),
         };
         Ok(Self {
@@ -979,13 +989,26 @@ mod tests {
 
         let l = Lease::from_ack(
             &ack(|m| {
+                m.options.t1 = Some(100);
+                m.options.t2 = Some(200);
+            }),
+            now,
+        )
+        .unwrap();
+        assert_eq!((l.t1, l.t2), (100, 200));
+        // renewal times a server could use to keep the client busy are ignored
+        let l = Lease::from_ack(
+            &ack(|m| {
                 m.options.t1 = Some(10);
                 m.options.t2 = Some(20);
             }),
             now,
         )
         .unwrap();
-        assert_eq!((l.t1, l.t2), (10, 20));
+        assert_eq!((l.t1, l.t2), (1800, 3150));
+        // and a lease shorter than the floor counts as the floor
+        let l = Lease::from_ack(&ack(|m| m.options.lease_time = Some(1)), now).unwrap();
+        assert_eq!((l.t1, l.t2, l.lease_secs), (30, 52, 60));
         // inconsistent timers fall back to defaults
         let l = Lease::from_ack(
             &ack(|m| {
@@ -1374,6 +1397,39 @@ mod tests {
         for (k, v) in &s {
             assert!(crate::model::sysctl_path(k).is_ok());
             assert!(crate::model::valid_sysctl_value(v));
+        }
+    }
+
+    /// Times a server may send: the small ones matter, so they are as likely as any other.
+    fn secs_small_or_any() -> impl proptest::strategy::Strategy<Value = u32> {
+        proptest::prop_oneof![0u32..200, proptest::prelude::any::<u32>()]
+    }
+
+    proptest::proptest! {
+        /// Whatever times a server sends, an accepted lease is first renewed no sooner
+        /// than [`MIN_T1_SECS`] after it was obtained, and its times are in order. A server
+        /// that could shorten this would have the client renew, and the network converge,
+        /// as fast as it answers.
+        #[test]
+        fn a_server_cannot_make_the_client_renew_at_once(
+            lease in 1u32..200,
+            long_lease in proptest::prelude::any::<u32>(),
+            long in proptest::prelude::any::<bool>(),
+            t1 in proptest::option::of(secs_small_or_any()),
+            t2 in proptest::option::of(secs_small_or_any()),
+        ) {
+            let lease = if long { long_lease.max(1) } else { lease };
+            let l = Lease::from_ack(
+                &ack(|m| {
+                    m.options.lease_time = Some(lease);
+                    m.options.t1 = t1;
+                    m.options.t2 = t2;
+                }),
+                SystemTime::UNIX_EPOCH,
+            )
+            .unwrap();
+            proptest::prop_assert!(l.t1 >= MIN_T1_SECS, "t1 {} (sent {lease} {t1:?} {t2:?})", l.t1);
+            proptest::prop_assert!(l.t1 <= l.t2 && l.t2 <= l.lease_secs, "{} {} {}", l.t1, l.t2, l.lease_secs);
         }
     }
 }
