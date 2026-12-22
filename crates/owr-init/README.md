@@ -93,7 +93,17 @@ dependencies), then SIGTERMs every remaining process, SIGKILLs after 2 s, syncs 
 A reboot/poweroff request waits (max 1 s) until its reply is written.
 
 ## Control socket (`/run/ferritewrt/init.sock`, 0600)
-One request line (max 256 bytes) per connection, max 64 connections:
+Every request starts with the token and a space. The token is 32 random bytes as 64 hex
+digits, drawn from the kernel when init opens the socket (it waits for the random number
+generator to be seeded) and written to `/run/ferritewrt/init.token` (0600, whole before the
+socket exists). A line that does not start with it is answered
+`{"ok":false,"error":"not authorized"}` before anything else about it is looked at (also a
+line that is too long, or none at all), and logged with the peer's process id: the first
+at once, later ones at most once a minute, as a count on the next line that is logged. If the token cannot
+be drawn or written there is no control socket. `owr_init::control`: `Token`, `authorize`,
+`token_path` (the token is the file `init.token` next to the socket).
+
+After the token, one request line (max 256 bytes) per connection, max 64 connections:
 `status` (JSON), `restart <name>`, `reload <name>` (SIGHUP), `journal <since_seq> <limit>`
 (NDJSON, limit <= 1000, reply capped at 1 MiB, streamed entry by entry, max 4 concurrent journal
 requests), `reboot`, `poweroff`, `upgrade <dir> [downgrade] [wipe]`. Replies are `{"ok":true}` or `{"ok":false,"error":"..."}`.
@@ -103,8 +113,9 @@ one of `"kernel"`, `"init"`, `"service:<name>"`. Journal: 1 MiB / 8192 entries i
 `/etc/ferritewrt/journal/journal.{0,1}` (512 KiB each) every 5 min, on failure and at shutdown.
 `upgrade` (absolute path of `[A-Za-z0-9._/-]`, no `..`) copies the bundle into `/run/ferritewrt/upgrade` (0700), verifies it against `/usr/share/ferritewrt/release.pub` and plans the writes (`owr-upgrade`) before answering; it is refused in failsafe and without the data partition. The reply may take up to 60 s. On `ok` the runtime stops like a reboot; `shutdown::finish`, after the process sweep, prunes the overlay to `/etc/ferritewrt`, writes the factory-reset marker if `wipe`, removes the HTTPS key and certificate from the kept settings when the installed version is v0.3.0-rc.2 or older (`owr_upgrade::apply::remove_tls_pair`; a failure there aborts with nothing written), locks init in memory (`mlockall`), writes kernel and rootfs with read-back and reboots. Nothing is written if a preparation step fails; a failed write is reported on the console (bootloader recovery).
 Client: `owr_init::client` (pure std, sync; `InitClient` is unix-only, the framing and reply parsers build on every host)
-is what `owr-api` and `owr status` use: one connection per call, 2 s timeouts, replies capped at 1 MiB, service names
-validated with the same rule as init (`ClientError::{BadName, UnknownService, Refused, ..}`).
+is what `owr-api`, the applier and `owr status` use: one connection per call, 2 s timeouts, replies capped at 1 MiB, service names
+validated with the same rule as init (`ClientError::{BadName, UnknownService, Refused, ..}`). It reads the token
+from its file for every call; a client that cannot read the file sends nothing and reports the file.
 
 ## Sandboxed daemons
 dnsmasq, `pppoe-wan` (pppd), `hostapd-phy<N>`, `owr-netd` and `owr-api` carry
@@ -115,7 +126,10 @@ clears the ambient set, sets `no_new_privs`, applies a Landlock ruleset (ABI v5:
 execute `/bin /sbin /usr /lib`, read `/proc /sys`, every `/etc` entry except `ferritewrt`, a few
 `/dev` nodes, plus the profile's own files) and a seccomp filter returning `EPERM` for
 module, mount, namespace, kexec, reboot, ptrace, bpf, `io_uring`, keyring and clock syscalls,
-then execs the daemon. It fails closed (exit 126, reason in the service's journal); a kernel
+then execs the daemon. The ruleset also scopes signals (Landlock ABI v6, Linux 6.12): the
+daemon can signal itself and what it starts, and no process outside, so not init (for which
+`SIGTERM`, `SIGINT`, `SIGUSR1` and `SIGUSR2` mean reboot or power-off) and not another
+daemon; on an older kernel the launcher reports that signals are not scoped and goes on. It fails closed (exit 126, reason in the service's journal); a kernel
 without Landlock is reported and tolerated. Profile paths that do not exist are reported and
 get no rule. `/etc/ferritewrt/sandbox.off` turns confinement off at the next service start.
 A service whose files or directories the supervisor cannot create is not started (a failed
@@ -146,10 +160,19 @@ directories of its own: `owr_init::linux::restrict_files` prepares and applies t
 to the calling thread, which is how `owr-api` and `owr-apply` run their own code under their
 profiles without root.
 
-Every confined service is still uid 0, and init's control socket does not check who asks: a
-confined service can ask for everything `owr-api` can, the journal, a restart, a reboot, a
-power-off and an upgrade from a directory it names (init verifies the release signature; an
-older genuine release with `downgrade wipe` passes). Open, see `SECURITY.md`.
+Every confined service is still uid 0 and can connect to init's control socket. What it
+cannot do, except for `owr-api`, is read the token a request must start with: the API's
+profile covers the run directory, no other profile covers `init.token`
+(`of_the_confined_daemons_only_the_management_api_can_read_inits_token`). Linux tests in
+`linux::control_sock` (no root needed) run init's real socket:
+`a_request_without_the_token_reaches_nothing`, and
+`of_the_confined_daemons_only_the_management_api_is_served`, in which a thread per daemon
+takes on the daemon's real profile, connects, and is refused the token by its name and
+through `/proc/self/root`, while the thread confined as the API is served.
+`linux::sandbox::tests::a_confined_process_can_signal_what_it_started_and_nothing_else`
+asks the kernel (signal 0) from a confined thread: a process started outside is refused, one
+started inside is not; with `OWR_REQUIRE_LANDLOCK` set a kernel that does not scope signals
+fails it. Limits in `SECURITY.md`.
 
 Linux test `linux::sandbox::tests::confined_process_is_restricted` (root only) re-runs the
 test binary as a confined child and checks its bounding set, `no_new_privs`, seccomp mode, a
@@ -174,7 +197,7 @@ service that parses untrusted input gets a profile in `src/sandbox.rs`.
 ```
 owr-init --test-mode /tmp/owr [--services services.toml]
 ```
-No mounts, watchdog, kmsg or uevent; run dir, `init.sock` and `journal/` live in the directory.
+No mounts, watchdog, kmsg or uevent; run dir, `init.sock`, `init.token` and `journal/` live in the directory.
 `services.toml` uses `[[service]]` tables with the `ServiceSpec` keys (`restart = "on-failure"`,
 `health = { tcp-port = 80 }`, `[service.backoff]`). SIGTERM stops services and exits 0.
 ```

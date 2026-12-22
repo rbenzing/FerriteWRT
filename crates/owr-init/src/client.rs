@@ -5,16 +5,19 @@
 //! every host; only [`InitClient`], which owns the socket, needs unix.
 //!
 //! One request per connection: [`InitClient`] only remembers the socket path and opens a
-//! fresh connection (2 s read and write timeouts) for every call.
+//! fresh connection (2 s read and write timeouts) for every call. Each request starts with
+//! init's token, read from the file next to the socket for every call: a process that cannot
+//! read that file (a confined daemon other than the management API) cannot ask init for
+//! anything.
 
 use std::io::{self, Read};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::control::{ERR_UNKNOWN_SERVICE, MAX_JOURNAL_BYTES, MAX_JOURNAL_LIMIT};
+use crate::control::{ERR_UNKNOWN_SERVICE, MAX_JOURNAL_BYTES, MAX_JOURNAL_LIMIT, TOKEN_LEN, Token};
 #[cfg(unix)]
-use crate::control::{UPGRADE_DEADLINE, UpgradeRequest};
+use crate::control::{UPGRADE_DEADLINE, UpgradeRequest, token_path};
 use crate::manager::valid_service_name;
 
 /// Read and write timeout of one control connection.
@@ -126,6 +129,26 @@ pub fn read_reply(reader: impl Read) -> Result<Vec<u8>, ClientError> {
     Ok(buf)
 }
 
+/// Read init's token from `path`. An error names the file: a client that may not read it, or
+/// finds something else there, is told so instead of "not authorized" by init.
+pub fn read_token(path: &std::path::Path) -> Result<Token, ClientError> {
+    let named = |kind, why: &dyn std::fmt::Display| {
+        ClientError::Io(io::Error::new(
+            kind,
+            format!("token {}: {why}", path.display()),
+        ))
+    };
+    // The token and its newline, and one byte more to tell a longer file from the token.
+    let limit = u64::try_from(TOKEN_LEN)
+        .unwrap_or(u64::MAX)
+        .saturating_add(2);
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit).read_to_string(&mut text))
+        .map_err(|e| named(e.kind(), &e))?;
+    Token::parse(&text).ok_or_else(|| named(io::ErrorKind::InvalidData, &"not a token"))
+}
+
 fn malformed(e: &serde_json::Error) -> ClientError {
     // serde_json messages name the problem, not the offending text.
     ClientError::Malformed(e.to_string())
@@ -226,10 +249,11 @@ impl InitClient {
     fn request_within(&self, line: &str, timeout: Duration) -> Result<Vec<u8>, ClientError> {
         use std::io::Write as _;
 
+        let token = read_token(&token_path(&self.path))?;
         let mut sock = std::os::unix::net::UnixStream::connect(&self.path)?;
         sock.set_read_timeout(Some(timeout))?;
         sock.set_write_timeout(Some(TIMEOUT))?;
-        sock.write_all(line.as_bytes())?;
+        sock.write_all(token.line(line).as_bytes())?;
         read_reply(sock)
     }
 
@@ -431,6 +455,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_token_is_read_from_its_file_or_the_file_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("init.token");
+        let missing = read_token(&path).unwrap_err();
+        assert!(
+            matches!(&missing, ClientError::Io(e) if e.kind() == io::ErrorKind::NotFound),
+            "{missing}"
+        );
+        assert!(missing.to_string().contains("init.token"), "{missing}");
+
+        let token = Token::from_random(&[7; 32]);
+        std::fs::write(&path, token.file_content()).unwrap();
+        assert_eq!(read_token(&path).unwrap(), token);
+
+        for bad in [
+            String::new(),
+            "not a token\n".to_owned(),
+            format!("{}0", token.file_content().trim_end()),
+            token.file_content().repeat(2),
+            "0".repeat(1 << 20),
+        ] {
+            std::fs::write(&path, &bad).unwrap();
+            let err = read_token(&path).unwrap_err();
+            assert!(
+                matches!(&err, ClientError::Io(e) if e.kind() == io::ErrorKind::InvalidData),
+                "{err}"
+            );
+        }
+        std::fs::write(&path, [0xff; 64]).unwrap();
+        assert!(read_token(&path).is_err(), "not text");
+    }
+
     #[cfg(unix)]
     mod socket {
         use std::io::{BufRead as _, BufReader, Write as _};
@@ -440,19 +497,22 @@ mod tests {
 
         use super::*;
 
-        /// Serve `(expected request line, reply)` pairs, one connection each.
+        /// Serve `(expected request, reply)` pairs, one connection each. Every request must
+        /// come with the token this writes next to the socket.
         fn serve(
             dir: &tempfile::TempDir,
             replies: Vec<(&'static str, &'static str)>,
         ) -> (PathBuf, JoinHandle<()>) {
             let path = dir.path().join("init.sock");
+            let token = Token::from_random(&[0x3c; 32]);
+            std::fs::write(token_path(&path), token.file_content()).unwrap();
             let listener = UnixListener::bind(&path).unwrap();
             let handle = std::thread::spawn(move || {
                 for (expect, reply) in replies {
                     let (mut conn, _) = listener.accept().unwrap();
                     let mut line = String::new();
                     BufReader::new(&conn).read_line(&mut line).unwrap();
-                    assert_eq!(line, expect);
+                    assert_eq!(line, token.line(expect));
                     conn.write_all(reply.as_bytes()).unwrap();
                 }
             });
@@ -512,6 +572,23 @@ mod tests {
                 InitClient::connect(&file).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
             );
+        }
+
+        /// Without the token file the client sends nothing: it has nothing to say that init
+        /// would accept, and the error names what is missing.
+        #[test]
+        fn without_the_token_nothing_is_sent() {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, server) = serve(&dir, Vec::new());
+            std::fs::remove_file(token_path(&path)).unwrap();
+            let client = InitClient::connect(&path).unwrap();
+            let err = client.reboot().unwrap_err();
+            assert!(
+                matches!(&err, ClientError::Io(e) if e.kind() == io::ErrorKind::NotFound),
+                "{err}"
+            );
+            assert!(err.to_string().contains("init.token"), "{err}");
+            server.join().unwrap();
         }
 
         #[test]

@@ -12,6 +12,9 @@
 //!   files the profile names; `/etc/ferritewrt` (passwords, keys, the full config), the data
 //!   partition and block devices are out of reach. The one exception is the management API,
 //!   which reads the settings it shows and edits, and writes none of them (see below);
+//! * Landlock again, for signals (Linux 6.12 and later): the daemon signals only processes
+//!   inside its own sandbox, that is itself and what it starts. As root it could otherwise
+//!   stop any process, or send init a signal that means reboot or power-off;
 //! * seccomp: syscalls no network daemon needs (module loading, mounts, kexec, reboot,
 //!   ptrace, bpf, `io_uring`, keyrings, ...) fail with `EPERM`.
 //!
@@ -26,9 +29,14 @@
 //! # Who may change what
 //!
 //! Every confined daemon runs as root, and Landlock cannot keep one of them from connecting
-//! to a socket. What a profile lets its daemon *write* is therefore what decides who can
-//! change the router:
+//! to a socket. What a profile lets its daemon *read and write* is therefore what decides
+//! who can change the router:
 //!
+//! * init serves a request on its control socket (restart, reboot, upgrade, the journal) only
+//!   when it starts with the token init writes into the run directory at each boot
+//!   (`crate::control`). The management API reads the run directory and so the token; no
+//!   other profile covers that file, so no other confined daemon can ask init for anything
+//!   there. The signals init acts on are kept from it by the signal scope;
 //! * the settings and everything rendered from them belong to the applier
 //!   (`owr-apply serve`, unconfined). No profile grants writing in `/etc/ferritewrt` or in
 //!   the run directory itself, so no confined daemon can replace the settings, the board
@@ -367,7 +375,7 @@ mod tests {
     /// configs and the control sockets are. What a profile owns is strictly below them.
     #[test]
     fn nobody_confined_can_create_or_replace_a_file_of_the_applier() {
-        use owr_common::paths::{APPLY_SOCK, BOARD_FILE, CONFIG_FILE, INIT_SOCK};
+        use owr_common::paths::{APPLY_SOCK, BOARD_FILE, CONFIG_FILE, INIT_SOCK, INIT_TOKEN};
 
         let protected = [
             CONFIG_FILE.to_owned(),
@@ -375,6 +383,7 @@ mod tests {
             disable_marker(),
             crate::services::ssh_enabled_marker(),
             run(INIT_SOCK),
+            run(INIT_TOKEN),
             run(APPLY_SOCK),
             run(NETD_PLAN),
             run("dnsmasq.conf"),
@@ -395,6 +404,38 @@ mod tests {
                 let allowed = [run("dhcp.leases"), run("dnsmasq.pid"), run(PPP_RESOLV)];
                 assert!(allowed.contains(file), "{name}: {file}");
             }
+        }
+    }
+
+    /// init does what a request on its control socket asks only when the request starts with
+    /// the token, so whoever can read the token file can reboot, restart and upgrade. Of the
+    /// confined daemons that is the management API and nobody else: not through a grant of
+    /// its own, and not through what every profile may read.
+    #[test]
+    fn of_the_confined_daemons_only_the_management_api_can_read_inits_token() {
+        use owr_common::paths::INIT_TOKEN;
+
+        let token = run(INIT_TOKEN);
+        let readers: Vec<&str> = CONFINED
+            .into_iter()
+            .filter(|name| {
+                let p = profile_for(name).unwrap();
+                p.read_files
+                    .iter()
+                    .chain(&p.read_dirs)
+                    .chain(writable(&p))
+                    .any(|granted| within(&token, granted))
+            })
+            .collect();
+        assert_eq!(readers, [API_SERVICE]);
+        let common = EXEC_TREES
+            .iter()
+            .chain(READ_TREES)
+            .chain(DEV_READ)
+            .chain(DEV_WRITE)
+            .chain([&ETC]);
+        for tree in common {
+            assert!(!within(&token, tree), "{tree} holds {token}");
         }
     }
 

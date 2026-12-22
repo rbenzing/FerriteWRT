@@ -64,7 +64,10 @@ kernel or the kept C daemons, and side channels on the SoC.
   (`/etc/ferritewrt`, the data partition and block devices are unreachable; dnsmasq reads
   the directory with the upstream DNS list, which is replaced while it runs), and denies
   module loading, mounts, kexec, reboot, ptrace, bpf, `io_uring`, keyrings and clock
-  changes with seccomp. Untested on hardware; `/etc/ferritewrt/sandbox.off` disables it.
+  changes with seccomp. Landlock also keeps a daemon's signals inside its own sandbox
+  (Linux 6.12 and later, which the image has): as root it could otherwise stop any other
+  process, or send init one of the signals that mean reboot or power-off. Untested on
+  hardware; `/etc/ferritewrt/sandbox.off` disables it.
 - **Privilege separation**: the processes that read what the network sends cannot change
   the router. `owr-api` (HTTPS requests) keeps one capability, binding its port; it reads
   the settings and writes only its TLS files, its audit log and its directory in
@@ -79,20 +82,26 @@ kernel or the kept C daemons, and side channels on the SoC.
   no firewall ruleset of its choosing, no write to `config.toml` behind the checks, no
   `sandbox.off`, no `ssh.enabled`. Limits of this, all open:
   - The applier and `owr-apply boot` are not confined (`docs/ROADMAP.md`, phase 2).
-  - **Init's control socket does not check who asks.** Every confined daemon runs as
-    uid 0, and the two control sockets (`init.sock`, `apply.sock`) are open to uid 0. A
-    taken-over dnsmasq, hostapd, pppd or `owr-netd` can therefore ask init for anything the
-    management API can ask: read the journal, restart a service, reboot, power off, and
-    install firmware from a directory it names. Init installs only a release signed with
-    the release key, but a daemon that can write a directory (hostapd, `owr-netd`) could
-    put a genuine release there, an older one included, and ask for it with the settings
-    wiped; the router then starts without an administrator, and whoever reaches the UI
-    first sets one. The same applies to a release the administrator uploaded and has not
-    installed yet. This is the largest hole left in the model, and it is in v0.3.0 too
-    (dnsmasq, hostapd, pppd). Closing it needs init to know who asks: separate users for
-    the daemons, or a secret only the API and unconfined processes can read. Of the
-    applier, such a daemon can only ask it to apply again; it cannot make it install
-    settings, which need a file in the API's directory.
+  - **Who may ask init.** Every confined daemon runs as uid 0, and nothing keeps one from
+    connecting to a control socket. Init therefore serves a request (the journal, a
+    restart, a reboot, a power-off, an upgrade) only when it starts with a token: 32 random
+    bytes it draws at each boot and writes to `/run/ferritewrt/init.token`, readable by
+    root only. Of the confined daemons only the management API has a sandbox profile that
+    covers that file; a taken-over dnsmasq, hostapd, pppd or `owr-netd` is refused before
+    its request is looked at, and the refusal is logged with its process id. Init also
+    takes signals (reboot, power-off), and those the signal scope above keeps from it. What
+    is left:
+    - This rests on Landlock like the rest of the sandbox. With `sandbox.off`, or on a
+      kernel without Landlock, every daemon that runs as root reads the token and can
+      signal init, and init is as open to them as it is in v0.3.0, where any of dnsmasq,
+      hostapd and pppd can ask for a reboot, or for an upgrade to a genuine older release
+      with the settings wiped. On a kernel older than 6.12 the token holds and the signals
+      do not; the launcher says so in the journal at each start.
+    - A confined daemon can still connect, and by holding connections open (64 at a time,
+      5 s each) keep the management API from reaching init for as long as it goes on.
+    - The applier's socket (`apply.sock`) has no such check. A confined daemon can ask the
+      applier to apply again; it cannot make it install settings, which need a file in the
+      API's directory.
   - `owr-netd` decides which lease the router believes: taken over, it can give the WAN an
     address, routes and DNS servers of its choosing, as a hostile DHCP server on the WAN
     already can.

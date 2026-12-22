@@ -122,6 +122,17 @@ mod tests {
         assert!(text.contains("failsafe: button\n"), "{text}");
     }
 
+    /// Where a test's init listens, with the token init writes next to its socket.
+    #[cfg(unix)]
+    fn socket_with_token(
+        dir: &tempfile::TempDir,
+    ) -> (std::path::PathBuf, owr_init::control::Token) {
+        let path = dir.path().join("init.sock");
+        let token = owr_init::control::Token::from_random(&[9; 32]);
+        std::fs::write(owr_init::control::token_path(&path), token.file_content()).unwrap();
+        (path, token)
+    }
+
     #[cfg(unix)]
     #[test]
     fn fetch_speaks_the_line_protocol() {
@@ -129,13 +140,13 @@ mod tests {
         use std::os::unix::net::UnixListener;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("init.sock");
+        let (path, token) = socket_with_token(&dir);
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&conn).read_line(&mut line).unwrap();
-            assert_eq!(line, "status\n");
+            assert_eq!(line, token.line("status\n"));
             conn.write_all(
                 b"{\"ok\":true,\"uptime_ms\":1000,\"mode\":\"normal\",\"failsafe_reason\":null,\"services\":[]}\n",
             )
@@ -153,7 +164,7 @@ mod tests {
         use std::os::unix::net::UnixListener;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("init.sock");
+        let (path, _token) = socket_with_token(&dir);
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();

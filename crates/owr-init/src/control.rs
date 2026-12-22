@@ -1,6 +1,8 @@
 //! Control socket protocol (pure parts): request parsing and response building.
 //!
-//! One request per connection, one line (max [`MAX_LINE`] bytes including the newline):
+//! One request per connection, one line. The line starts with this boot's [`Token`] and a
+//! space (left out below); what follows is the request, at most [`MAX_LINE`] bytes including
+//! the newline:
 //!
 //! ```text
 //! status\n                    -> one JSON object
@@ -14,19 +16,44 @@
 //! ```
 //!
 //! This is how `owr-api` talks to init (there is no ubus).
+//!
+//! # Who may ask
+//!
+//! Every process on the router runs as root, and nothing keeps a confined daemon from
+//! connecting to a socket. So a request counts only when it starts with the token: 32 random
+//! bytes init draws at each boot and writes, readable by root only, next to the socket
+//! ([`token_path`]). Root outside a sandbox can read it (the applier, the `owr` command), and
+//! of the confined daemons only the management API, whose profile covers the run directory;
+//! see `crate::sandbox`. A line without the token is refused before the request in it is
+//! looked at ([`authorize`]).
 
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use owr_common::paths::INIT_TOKEN;
 use serde::Serialize;
+use subtle::ConstantTimeEq as _;
 
 use crate::journal::Entry;
 use crate::manager::valid_service_name;
 use crate::mounts::BootMode;
 use crate::service::ServiceStatus;
 
-/// Longest accepted request line, newline included.
+/// Longest accepted request, newline included.
 pub const MAX_LINE: usize = 256;
+/// Random bytes in a [`Token`].
+pub const TOKEN_BYTES: usize = 32;
+/// Length of a [`Token`] on the wire and in its file: the bytes as lowercase hex.
+pub const TOKEN_LEN: usize = TOKEN_BYTES * 2;
+/// Longest accepted line on the socket: the token, a space and a request.
+pub const MAX_AUTH_LINE: usize = TOKEN_LEN + 1 + MAX_LINE;
+/// The log says at most this often that requests were refused for want of the token: whoever
+/// is refused decides how often it asks, and must not be able to fill the journal.
+pub const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 /// How long an `upgrade` request may take to answer: staging and verifying the bundle hash
 /// the whole image (seconds on the router). Well under the watchdog's stall limit.
-pub const UPGRADE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+pub const UPGRADE_DEADLINE: Duration = Duration::from_secs(60);
 /// Longest `upgrade` directory path.
 pub const MAX_UPGRADE_DIR: usize = 200;
 /// Error text for a `restart` / `reload` of a service init does not know (clients match it).
@@ -65,6 +92,98 @@ impl JournalBudget {
         self.entries_left = self.entries_left.saturating_sub(1);
         self.bytes_left = self.bytes_left.saturating_sub(len);
         true
+    }
+}
+
+/// The secret a request starts with; see "Who may ask" in the module documentation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Token(String);
+
+impl Token {
+    /// The token for `random` bytes (init draws them from the kernel at each boot).
+    pub fn from_random(random: &[u8; TOKEN_BYTES]) -> Self {
+        Self(hex::encode(random))
+    }
+
+    /// The token as its file holds it: [`TOKEN_LEN`] lowercase hex digits, with or without
+    /// a newline after them. `None` for anything else.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let hex = text.len() == TOKEN_LEN
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        hex.then(|| Self(text.to_owned()))
+    }
+
+    /// What init writes to the token file.
+    pub fn file_content(&self) -> String {
+        format!("{}\n", self.0)
+    }
+
+    /// The line a client sends for `request` (a request line, newline included).
+    pub fn line(&self, request: &str) -> String {
+        format!("{} {request}", self.0)
+    }
+}
+
+/// Never the secret itself: this type ends up in logs and panic messages.
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
+/// Where the token of the control socket at `sock` is: next to it.
+pub fn token_path(sock: &Path) -> PathBuf {
+    sock.with_file_name(INIT_TOKEN)
+}
+
+/// The request in `line`, if the line starts with `token` and a space. The comparison takes
+/// the same time whatever was sent in the token's place.
+pub fn authorize<'a>(line: &'a [u8], token: &Token) -> Result<&'a [u8], RequestError> {
+    let (given, rest) = line
+        .split_at_checked(TOKEN_LEN)
+        .ok_or(RequestError::Unauthorized)?;
+    let request = rest.strip_prefix(b" ").ok_or(RequestError::Unauthorized)?;
+    if bool::from(given.ct_eq(token.0.as_bytes())) {
+        Ok(request)
+    } else {
+        Err(RequestError::Unauthorized)
+    }
+}
+
+/// The request on a line as it came off the socket; `complete` is false when the peer did not
+/// finish its line in time. The token is checked first and whatever else is wrong with the
+/// line: a peer without it learns nothing but that, and is counted as refused.
+pub fn request_from(line: &[u8], complete: bool, token: &Token) -> Result<Request, RequestError> {
+    let request = authorize(line, token)?;
+    if !complete {
+        return Err(RequestError::Empty);
+    }
+    parse_request(request)
+}
+
+/// When to say in the log that requests were refused: the first time, then at most once per
+/// [`REFUSAL_LOG_INTERVAL`], with the number refused since the last line.
+#[derive(Debug, Default)]
+pub struct RefusalLog {
+    last: Option<Instant>,
+    unreported: u64,
+}
+
+impl RefusalLog {
+    /// Count a refusal at `now`. `Some(n)` when it is time for a log line: `n` requests
+    /// were refused since the last one, this one included.
+    pub fn note(&mut self, now: Instant) -> Option<u64> {
+        self.unreported = self.unreported.saturating_add(1);
+        let due = self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= REFUSAL_LOG_INTERVAL);
+        due.then(|| {
+            self.last = Some(now);
+            std::mem::take(&mut self.unreported)
+        })
     }
 }
 
@@ -122,6 +241,9 @@ impl UpgradeRequest {
 pub enum RequestError {
     #[error("request longer than {MAX_LINE} bytes")]
     TooLong,
+    /// The line does not start with the token.
+    #[error("not authorized")]
+    Unauthorized,
     #[error("request is not valid UTF-8")]
     NotUtf8,
     #[error("empty request")]
@@ -278,6 +400,183 @@ pub fn error_response(message: &str) -> String {
 mod tests {
     use super::*;
     use crate::journal::{Journal, Source};
+
+    fn token() -> Token {
+        Token::from_random(&[0xa5; TOKEN_BYTES])
+    }
+
+    #[test]
+    fn a_line_with_the_token_is_authorized_and_gives_the_request() {
+        let token = token();
+        let line = token.line("restart dnsmasq\n");
+        assert_eq!(line.len(), TOKEN_LEN + 1 + "restart dnsmasq\n".len());
+        let request = authorize(line.as_bytes(), &token).unwrap();
+        assert_eq!(request, b"restart dnsmasq\n");
+        assert_eq!(
+            parse_request(request),
+            Ok(Request::Restart("dnsmasq".into()))
+        );
+        // The longest request there is still fits on the line.
+        let longest = UpgradeRequest {
+            dir: format!("/{}", "a".repeat(MAX_UPGRADE_DIR - 1)),
+            allow_downgrade: true,
+            wipe_settings: true,
+        };
+        let line = token.line(&longest.line().unwrap());
+        assert!(line.len() <= MAX_AUTH_LINE, "{}", line.len());
+        let request = authorize(line.as_bytes(), &token).unwrap();
+        assert_eq!(parse_request(request), Ok(Request::Upgrade(longest)));
+    }
+
+    #[test]
+    fn a_line_without_the_token_is_refused_whatever_it_asks() {
+        let token = token();
+        let other = Token::from_random(&[0x5a; TOKEN_BYTES]);
+        let hex = token.line("");
+        let hex = hex.trim_end();
+        let mut one_off = hex.to_owned().into_bytes();
+        one_off[TOKEN_LEN - 1] ^= 1;
+        let one_off = String::from_utf8(one_off).unwrap();
+        for line in [
+            String::new(),
+            "\n".to_owned(),
+            "status\n".to_owned(),
+            "reboot\n".to_owned(),
+            "upgrade /tmp/u downgrade wipe\n".to_owned(),
+            // Another boot's token, a token that differs in its last digit.
+            other.line("status\n"),
+            format!("{one_off} status\n"),
+            // The token cut short, in upper case, after a space, without its separator.
+            format!("{} status\n", &hex[..TOKEN_LEN - 1]),
+            format!("{} status\n", hex.to_uppercase()),
+            format!(" {hex} status\n"),
+            format!("{hex}status\n"),
+            format!("{hex}\tstatus\n"),
+            hex.to_owned(),
+            format!("status {hex}\n"),
+        ] {
+            assert_eq!(
+                authorize(line.as_bytes(), &token),
+                Err(RequestError::Unauthorized),
+                "{line:?}"
+            );
+        }
+        // The token alone is authorized and then has no request in it.
+        let bare = token.line("\n");
+        assert_eq!(
+            authorize(bare.as_bytes(), &token).map(parse_request),
+            Ok(Err(RequestError::Empty))
+        );
+    }
+
+    #[test]
+    fn the_token_is_checked_before_anything_else_about_a_line() {
+        let token = token();
+        let long = "a".repeat(MAX_AUTH_LINE);
+        // Without the token: refused, however long the line is and whether it was finished.
+        for line in ["", "reboot\n", "reboot", long.as_str()] {
+            for complete in [true, false] {
+                assert_eq!(
+                    request_from(line.as_bytes(), complete, &token),
+                    Err(RequestError::Unauthorized),
+                    "{line:?} {complete}"
+                );
+            }
+        }
+        // With it, the line is judged: served, cut short, or too long.
+        assert_eq!(
+            request_from(token.line("reboot\n").as_bytes(), true, &token),
+            Ok(Request::Reboot)
+        );
+        assert_eq!(
+            request_from(token.line("reboot").as_bytes(), false, &token),
+            Err(RequestError::Empty),
+            "a line the peer did not finish is not acted on"
+        );
+        // What the socket hands over of a line past its limit: one byte more than fits.
+        let over = token.line(&"a".repeat(MAX_LINE + 1));
+        assert_eq!(over.len(), MAX_AUTH_LINE + 1);
+        assert_eq!(
+            request_from(over.as_bytes(), true, &token),
+            Err(RequestError::TooLong)
+        );
+    }
+
+    proptest::proptest! {
+        /// Whatever bytes arrive, only a line that starts with the token and a space gets
+        /// through, and what gets through is the rest of that line.
+        #[test]
+        fn only_the_token_opens_the_socket(
+            line in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..400),
+            rest in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..300),
+        ) {
+            let token = token();
+            let prefix = token.line("");
+            match authorize(&line, &token) {
+                Ok(request) => {
+                    proptest::prop_assert!(line.starts_with(prefix.as_bytes()));
+                    proptest::prop_assert_eq!(request, &line[prefix.len()..]);
+                }
+                Err(e) => {
+                    proptest::prop_assert_eq!(e, RequestError::Unauthorized);
+                    proptest::prop_assert!(!line.starts_with(prefix.as_bytes()));
+                }
+            }
+            let mut with_token = prefix.clone().into_bytes();
+            with_token.extend_from_slice(&rest);
+            proptest::prop_assert_eq!(authorize(&with_token, &token), Ok(&rest[..]));
+        }
+    }
+
+    #[test]
+    fn the_token_reads_back_from_its_file_and_nothing_else_does() {
+        let token = token();
+        let content = token.file_content();
+        assert_eq!(content, format!("{}\n", "a5".repeat(TOKEN_BYTES)));
+        assert_eq!(Token::parse(&content), Some(token.clone()));
+        assert_eq!(Token::parse(content.trim_end()), Some(token));
+        let hex = "0f".repeat(TOKEN_BYTES);
+        for bad in [
+            String::new(),
+            "\n".to_owned(),
+            hex[1..].to_owned(),
+            format!("{hex}0"),
+            hex.to_uppercase(),
+            format!("{hex}\n\n"),
+            format!(" {hex}"),
+            format!("{}g", &hex[1..]),
+            format!("{}é", &hex[2..]),
+        ] {
+            assert_eq!(Token::parse(&bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_token_is_not_shown_and_lives_next_to_the_socket() {
+        let shown = format!("{:?}", token());
+        assert_eq!(shown, "Token(..)");
+        assert_eq!(
+            token_path(Path::new("/run/ferritewrt/init.sock")),
+            Path::new("/run/ferritewrt/init.token")
+        );
+    }
+
+    #[test]
+    fn refusals_are_logged_at_once_and_then_once_per_interval() {
+        let start = Instant::now();
+        let mut log = RefusalLog::default();
+        assert_eq!(log.note(start), Some(1), "the first is logged");
+        let soon = start + Duration::from_secs(1);
+        assert_eq!(log.note(soon), None);
+        assert_eq!(log.note(soon), None);
+        assert_eq!(
+            log.note(start + REFUSAL_LOG_INTERVAL),
+            Some(3),
+            "the two that were not logged and this one"
+        );
+        assert_eq!(log.note(start + REFUSAL_LOG_INTERVAL), None);
+        assert_eq!(log.note(start + REFUSAL_LOG_INTERVAL * 2), Some(2));
+    }
 
     #[test]
     fn parses_upgrade_and_round_trips_the_line() {

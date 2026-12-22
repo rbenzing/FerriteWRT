@@ -120,7 +120,7 @@ owr-api [--bind ADDR] [--tls-dir D] [--run-dir D] [--init-sock P] [--board P] [-
 ```
 
 Defaults come from `owr_common::paths`: board `/etc/ferritewrt/board.toml`, config `/etc/ferritewrt/config.toml`,
-run dir `/run/ferritewrt` (init socket `<run>/init.sock`, applier socket `<run>/apply.sock`, leases `<run>/dhcp.leases`,
+run dir `/run/ferritewrt` (init socket `<run>/init.sock` with its token `init.token` next to it, applier socket `<run>/apply.sock`, leases `<run>/dhcp.leases`,
 hostapd sockets `<run>/hostapd`; its own directory `<run>/api` with the pid file `owr-api.pid`, the staged settings
 `staged-config.toml` and the firmware uploads `upgrade-upload`, the last two emptied at start), release key
 `/usr/share/ferritewrt/release.pub`, TLS dir `/etc/ferritewrt/tls`, audit log `/etc/ferritewrt/audit/audit.log`.

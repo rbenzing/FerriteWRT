@@ -25,6 +25,7 @@ use owr_apply::outcome::{ApplyOutcome, LeaseOutcome};
 use owr_apply::serve::{bind, restart_all, serve};
 use owr_board::Board;
 use owr_config::{Config, Store};
+use owr_init::control::{Token, authorize, error_response, token_path};
 use owr_init::linux::restrict_files;
 use owr_init::sandbox::{Roots, profile_in};
 use owr_init::services::API_SERVICE;
@@ -102,19 +103,29 @@ fn reply_to(line: &str) -> String {
     }
 }
 
-fn serve_one(mut conn: &UnixStream, requests: &Mutex<Vec<String>>) {
+/// Like init, serve only a request that starts with the token.
+fn serve_one(mut conn: &UnixStream, token: &Token, requests: &Mutex<Vec<String>>) {
     conn.set_nonblocking(false).unwrap();
     conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut line = String::new();
     BufReader::new(conn).read_line(&mut line).unwrap();
-    let line = line.trim().to_owned();
-    let reply = reply_to(&line);
-    requests.lock().unwrap().push(line);
+    let reply = match authorize(line.as_bytes(), token) {
+        Ok(request) => {
+            let request = String::from_utf8_lossy(request).trim().to_owned();
+            let reply = reply_to(&request);
+            requests.lock().unwrap().push(request);
+            reply
+        }
+        Err(e) => error_response(&e.to_string()),
+    };
     conn.write_all(reply.as_bytes()).unwrap();
 }
 
 impl FakeInit {
+    /// Listen at `path`, with the token where init puts it: next to the socket.
     fn start(path: &Path) -> Self {
+        let token = Token::from_random(&[0x42; 32]);
+        std::fs::write(token_path(path), token.file_content()).unwrap();
         let listener = UnixListener::bind(path).unwrap();
         listener.set_nonblocking(true).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -123,7 +134,7 @@ impl FakeInit {
         let handle = std::thread::spawn(move || {
             while !flag.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((conn, _)) => serve_one(&conn, &reqs),
+                    Ok((conn, _)) => serve_one(&conn, &token, &reqs),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5));
                     }
