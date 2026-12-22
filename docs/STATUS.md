@@ -35,7 +35,12 @@ touching a router.
 - **On `main` since v0.3.0** (see `CHANGELOG.md` `[Unreleased]`): no new function. One MAC
   address type in `owr-common` for the settings and both plans (`owr-net` no longer reads a
   signed part such as `+a` as valid); a configuration save validates the document once;
-  `owr-init` holds service times as durations (service file keys unchanged).
+  `owr-init` holds service times as durations (service file keys unchanged). The OpenWrt
+  commit is pinned as the submodule pointer `upstream/openwrt`, which Dependabot proposes to
+  move every week (`docs/BUILD.md`, "The pinned OpenWrt tree"); the pin itself is unchanged
+  (kernel 6.18.60, eight point releases behind OpenWrt `main` on 2026-12-22). Not seen yet:
+  a Dependabot pull request for it, and with it the CI notice that names the kernel change
+  (the scripts behind it were run by hand against the real tree).
 - **Waiting on the owner:** boot the v0.3.0 initramfs image on the Flint 2 with the
   checklist below; anything that fails is fixed and shipped as v0.3.1
   (`docs/VERSIONING.md`).

@@ -83,7 +83,8 @@ every artifact, which ties the file hashes to the exact workflow run and commit.
 
 ## Reproducibility
 
-The OpenWrt tree is pinned by commit in `build/build-image.sh`, the Rust toolchain by
+The OpenWrt tree is pinned by commit as the submodule pointer `upstream/openwrt`
+(`docs/BUILD.md`, "The pinned OpenWrt tree"), the Rust toolchain by
 `rust-toolchain.toml`, Rust dependencies by `Cargo.lock` (`--locked` in CI), and the
 build container by its base image tag. The same tag built twice should produce
 byte-identical Rust binaries; the OpenWrt image embeds timestamps and is therefore

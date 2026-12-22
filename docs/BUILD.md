@@ -20,9 +20,9 @@ build/run-in-docker.sh --shell        # interactive shell in the build image
 
 `run-in-docker.sh` builds `ferritewrt-build:1` if missing (`--rebuild-image` forces it) and
 mounts this checkout plus named volumes `ferritewrt-openwrt` (OpenWrt tree, `dl/`, build
-dirs), `ferritewrt-cargo` and `ferritewrt-target`. The OpenWrt revision is pinned in
-`build/build-image.sh` (`OPENWRT_REV`, currently `c1bd42c934`, kernel 6.18); override with
-`--openwrt-rev`/`--openwrt-repo`. `docker volume rm` the three volumes to start clean.
+dirs), `ferritewrt-cargo` and `ferritewrt-target`. The OpenWrt revision is pinned (see "The
+pinned OpenWrt tree" below); override with `--openwrt-rev`/`--openwrt-repo`. `docker volume
+rm` the three volumes to start clean.
 
 `build/build-image.sh` then: checks out OpenWrt at the pin; cross-builds the Rust workspace
 (aarch64-unknown-linux-musl, static-PIE through `build/pie/rust-lld`, checked by `scripts/check-binaries.sh` incl. a start under qemu-user: see `STATUS.md`); stages `build/rootfs-overlay/` +
@@ -137,6 +137,36 @@ through `<openwrt>/env/kernel-config` (`include/target.mk:178`), after the gener
 configs; there is no `FILES=` make variable, so the overlay is synced into `<openwrt>/files`
 instead. Pointer authentication (kernel and user) and userspace BTI are enabled, but the
 reference board's Cortex-A53 has neither; kernel BTI is impossible with GCC in Linux 6.18.
+
+## The pinned OpenWrt tree
+
+The kernel, its drivers and the C programs in the image are built from one commit of the
+OpenWrt source tree. That commit is the submodule pointer `upstream/openwrt`; `.gitmodules`
+holds the URL and the branch the pointer follows. The submodule is never checked out here:
+`build-image.sh` clones the tree into its own directory and asks `scripts/openwrt-pin.sh`
+which commit to use.
+
+```bash
+scripts/openwrt-pin.sh                                          # the pinned commit
+scripts/openwrt-pin.sh --kernel <openwrt-dir> mediatek/filogic  # kernel that checkout builds
+```
+
+**Updates.** Dependabot proposes a newer commit of that branch every week
+(`.github/dependabot.yml`). This is how kernel point releases and fixes to the C programs
+reach the firmware. On such a pull request the CI config job checks every board's config
+against the new tree and reports what happens to the kernel as a notice on the check run
+(`mediatek/filogic: kernel 6.18.60 -> 6.18.68`). It does not build an image, so a merged
+update is proven in three more steps before it is released:
+
+1. start the release workflow by hand (a dry run: it builds and verifies everything and
+   publishes nothing) or push an `-rc` tag;
+2. boot that image on a router (`STATUS.md`, the hardware checklist);
+3. release (`VERSIONING.md`).
+
+To move the pin by hand, stage the new commit and commit the change:
+`git update-index --cacheinfo 160000,<full commit id>,upstream/openwrt`. A build from
+sources without git history (a source archive) cannot read the pointer: pass
+`--openwrt-rev <commit>`.
 
 ## Adding another board
 

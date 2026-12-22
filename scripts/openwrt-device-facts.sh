@@ -18,7 +18,7 @@ set -uo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OPENWRT_DIR=${OPENWRT_DIR:-$REPO_ROOT/../openwrt}
-PINNED_REV=$(sed -n 's/^OPENWRT_REV=\([0-9a-f]*\).*/\1/p' "$REPO_ROOT/build/build-image.sh")
+PINNED_REV=$(bash "$REPO_ROOT/scripts/openwrt-pin.sh") || exit 2
 
 usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 
@@ -279,8 +279,8 @@ else
 fi
 [ -f "$REPO_ROOT/boards/$PROFILE.toml" ] && verdict+=("NOTE     boards/$PROFILE.toml already exists in this repository")
 [ -n "$DTS_FILE" ] || verdict+=("CHECK    DTS not in the OpenWrt tree: it ships with the kernel source (read it from the kernel, or from build_dir after 'make target/linux/prepare')")
-head_rev=$(git rev-parse --short=10 HEAD 2>/dev/null || echo unknown)
-case $head_rev in "$PINNED_REV"*) ;; *) verdict+=("WARN     OpenWrt tree is at $head_rev, the build pins $PINNED_REV: facts may differ") ;; esac
+head_rev=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+[ "$head_rev" = "$PINNED_REV" ] || verdict+=("WARN     OpenWrt tree is at ${head_rev:0:10}, the build pins ${PINNED_REV:0:10}: facts may differ")
 
 # --- report -------------------------------------------------------------------------------
 echo "# $PROFILE: ${VENDOR:-?} ${MODEL:-?} ${VARIANT}"
