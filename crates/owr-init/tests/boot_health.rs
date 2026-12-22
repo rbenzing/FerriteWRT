@@ -29,8 +29,8 @@ enum Program {
     /// Runs until init terminates it and never does its job.
     Hangs,
     /// The management API as it is built: it listens on the LAN address, which exists only
-    /// once `owr-apply` has configured the network. Started before that, it exits with an
-    /// error. `owr-api` does this unless a test names another program for it.
+    /// once `owr-apply` has configured the network. Started before that, it waits for the
+    /// address. `owr-api` does this unless a test names another program for it.
     Api,
     /// Listens like a healthy API, then exits with this code after this long.
     ListensThenExits(Duration, i32),
@@ -47,7 +47,7 @@ struct Outcome {
     failed: Vec<String>,
 }
 
-/// Time the API needs from its start until it listens, or until it gives up on its address.
+/// Time the API needs from its start until it listens, when its address is there.
 const API_START: Duration = Duration::from_millis(300);
 
 struct Sim {
@@ -60,6 +60,10 @@ struct Sim {
     live: HashSet<u32>,
     /// Since when a process passes init's health check (the API: since it listens).
     healthy_from: HashMap<u32, Instant>,
+    /// Processes that listen on the LAN address: not healthy before the LAN has it.
+    needs_lan: HashSet<u32>,
+    /// How often `owr-api` was started.
+    api_starts: u32,
     next_pid: u32,
 }
 
@@ -88,6 +92,9 @@ impl Sim {
         if matches!(program, Program::CannotStart) {
             return Event::SpawnFailed;
         }
+        if name == "owr-api" {
+            self.api_starts += 1;
+        }
         self.next_pid += 1;
         let pid = self.next_pid;
         self.live.insert(pid);
@@ -101,10 +108,10 @@ impl Sim {
             Program::Exits(after, code) => {
                 self.exits.push((now + after, pid, ExitStatus::Code(code)));
             }
-            Program::Api if self.lan_from.is_some_and(|from| from <= now) => {
+            Program::Api => {
                 self.healthy_from.insert(pid, now + API_START);
+                self.needs_lan.insert(pid);
             }
-            Program::Api => self.exits.push((now + API_START, pid, ExitStatus::Code(1))),
             Program::ListensThenExits(after, code) => {
                 self.healthy_from.insert(pid, now + API_START);
                 self.exits.push((now + after, pid, ExitStatus::Code(code)));
@@ -134,6 +141,7 @@ impl Sim {
         for (_, pid, status) in due {
             self.live.remove(&pid);
             self.healthy_from.remove(&pid);
+            self.needs_lan.remove(&pid);
             let directives = self.manager.on_exit(pid, status, now);
             self.exec(directives, now);
         }
@@ -152,7 +160,9 @@ impl Sim {
             })
             .collect();
         for (name, pid) in targets {
-            let healthy = self.healthy_from.get(&pid).is_some_and(|from| *from <= now);
+            let lan = self.lan_from.is_some_and(|from| from <= now);
+            let healthy = self.healthy_from.get(&pid).is_some_and(|from| *from <= now)
+                && (lan || !self.needs_lan.contains(&pid));
             let event = if healthy {
                 Event::HealthOk
             } else {
@@ -177,6 +187,11 @@ fn boot(programs: &[(&'static str, Program)]) -> Outcome {
 }
 
 fn boot_with(lan_after: Option<Duration>, programs: &[(&'static str, Program)]) -> Outcome {
+    simulate(lan_after, programs).0
+}
+
+/// The outcome of a boot, and how often init started `owr-api` during it.
+fn simulate(lan_after: Option<Duration>, programs: &[(&'static str, Program)]) -> (Outcome, u32) {
     let specs = build_services(&ServiceContext {
         failsafe: false,
         apply_present: true,
@@ -197,6 +212,8 @@ fn boot_with(lan_after: Option<Duration>, programs: &[(&'static str, Program)]) 
         exits: Vec::new(),
         live: HashSet::new(),
         healthy_from: HashMap::new(),
+        needs_lan: HashSet::new(),
+        api_starts: 0,
         next_pid: 100,
     };
     let start = Instant::now();
@@ -239,7 +256,7 @@ fn boot_with(lan_after: Option<Duration>, programs: &[(&'static str, Program)]) 
         .filter(|s| s.is_failed())
         .map(|s| s.name().to_owned())
         .collect();
-    outcome
+    (outcome, sim.api_starts)
 }
 
 /// Exits with an error shortly after every start.
@@ -269,6 +286,16 @@ fn a_healthy_boot_is_running_once_the_config_is_applied() {
             failed: vec![],
         }
     );
+}
+
+/// The API is started before the LAN has its address, in every boot. It waits for the address:
+/// a healthy boot leaves no failed start behind (ten of them within 5 minutes are the end of
+/// a service).
+#[test]
+fn in_a_healthy_boot_the_management_api_is_started_once() {
+    let (outcome, api_starts) = simulate(LAN_AFTER, &[]);
+    assert_eq!(outcome.running_after, RUNNING);
+    assert_eq!(api_starts, 1);
 }
 
 #[test]
@@ -347,18 +374,14 @@ fn a_management_api_that_never_listens_fails_the_boot() {
 }
 
 /// The API listens on the LAN address. When `owr-apply` never gets as far as giving the LAN
-/// one, nobody can reach the router to repair it: that boot has failed too.
+/// one, the API waits for it for ever and nobody can reach the router to repair it: that boot
+/// has failed too, and is overdue at the deadline.
 #[test]
 fn a_boot_that_never_gives_the_lan_its_address_is_reset() {
     let failing_apply = Program::Exits(Duration::from_secs(5), 1);
-    assert_eq!(
-        boot_with(None, &[("owr-apply", failing_apply)]),
-        Outcome {
-            running_after: None,
-            reset_after: Some(126),
-            failed: vec!["owr-api".to_owned()],
-        }
-    );
+    let outcome = boot_with(None, &[("owr-apply", failing_apply)]);
+    assert_eq!(outcome.running_after, None);
+    assert_eq!(outcome.reset_after, Some(240));
 }
 
 /// Loading the kernel modules and applying the config may each take their whole time limit
@@ -378,20 +401,23 @@ fn steps_that_run_into_their_time_limits_never_reset_the_board() {
     );
 }
 
-/// The API starts before the LAN has its address and tries again with growing pauses. It must
-/// not give up before `owr-apply` has used its whole time limit.
+/// The API waits for the LAN address for as long as `owr-apply` takes. Init restarts it
+/// meanwhile, as it does with every service that is not healthy 30 s after its start: three
+/// times here, far from the ten failures that are the end of a service.
 #[test]
 fn a_lan_address_that_comes_just_before_the_time_limit_is_still_found() {
     let lan_after = Some(Duration::from_millis(APPLY_TIMEOUT_MS - 1000));
     let slow_apply = Program::Exits(Duration::from_millis(APPLY_TIMEOUT_MS - 500), 0);
+    let (outcome, api_starts) = simulate(lan_after, &[("owr-apply", slow_apply)]);
     assert_eq!(
-        boot_with(lan_after, &[("owr-apply", slow_apply)]),
+        outcome,
         Outcome {
-            running_after: Some(128),
+            running_after: Some(122),
             reset_after: None,
             failed: vec![],
         }
     );
+    assert_eq!(api_starts, 4);
 }
 
 /// What "running" does not cover: an API that listened and fails later. By then the boot

@@ -49,7 +49,8 @@ Done on `main` since v0.3.0-rc.2:
 - Boot health: only `kmodloader`, `owr-apply boot` and `owr-api` decide whether a boot is
   running; a daemon that cannot be started never makes the watchdog reset the board. The API
   counts once it listens (health check), and the boot deadline (240 s) is longer than the
-  time limits of the steps the boot waits for.
+  time limits of the steps the boot waits for. Started before the LAN has its address, the
+  API waits for it.
 
 Open:
 - WAN IPv6 (done, untested on hardware): the DHCPv6 prefix-delegation client (`owr-net`,

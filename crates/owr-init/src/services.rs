@@ -383,9 +383,9 @@ mod tests {
         );
     }
 
-    /// `owr-api` is started before the LAN has its address and is started again after each
-    /// failure. It must not be given up on (the 10th failure) while `owr-apply boot`, started
-    /// together with it, may still give the LAN its address.
+    /// `owr-api` is started together with `owr-apply boot` and waits for the LAN address
+    /// that apply sets. Whatever ends it meanwhile, it must not be given up on (the 10th
+    /// failure) while apply may still run.
     #[test]
     fn the_management_api_is_retried_for_as_long_as_apply_may_run() {
         use crate::service::FAILURE_LIMIT;

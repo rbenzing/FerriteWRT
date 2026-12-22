@@ -129,7 +129,9 @@ when the config is unusable; the certificate is created in `--tls-dir` with the 
 extra SANs and its SHA-256 fingerprint is printed; the session TTL is `services.api.session_ttl`.
 Once the TLS files load and the address is bound, the process id is written to `<run>/owr-api.pid`: `owr-init` reads it as the API's
 health check, and a boot counts as running only then. The LAN address exists once `owr-apply boot` has configured
-the network; started before that, the bind fails, `owr-api` exits with an error and `owr-init` starts it again.
+the network; started before that, `owr-api` says so once and tries the bind again every 250 ms until the system has
+the address (with `--dev` and `--bind` too: Ctrl-C ends the wait). Any other bind error (address in use, no
+permission) ends the start with an error.
 
 `RealBackend::new(RealConfig { board_path, config_path, run_dir, init_sock, nft_bin, leases_file,
 hostapd_ctrl_dir, release_key })` implements `SystemBackend`:

@@ -111,10 +111,39 @@ fn tls_config(dir: &Path, sans: &[String]) -> Result<TlsConfig, String> {
     })
 }
 
-/// Bind the listen address. With `pid_file` (production), write this process's id there once
-/// the TLS files load and the address is bound: owr-init's health check of the API, and what
-/// a boot waits for before it counts as running. A start that ends before this point leaves
-/// no such file.
+/// How long to wait before a listen address that the system does not have yet is tried again.
+const ADDRESS_RETRY: Duration = Duration::from_millis(250);
+
+/// Run `bind` until it no longer fails because the system does not have `addr`, `pause`
+/// apart. On the router the API is started before `owr-apply boot` has given the LAN its
+/// address, so a missing address is waited for; every other error ends the start.
+async fn bind_when_present<T, F>(
+    addr: SocketAddr,
+    pause: Duration,
+    mut bind: impl FnMut() -> F,
+) -> std::io::Result<T>
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    let mut said = false;
+    loop {
+        match bind().await {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                if !said {
+                    eprintln!("owr-api: this system does not have {addr} yet; waiting for it");
+                    said = true;
+                }
+                tokio::time::sleep(pause).await;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Bind the listen address, waiting for it while the system does not have it. With `pid_file`
+/// (production), write this process's id there once the TLS files load and the address is
+/// bound: owr-init's health check of the API, and what a boot waits for before it counts as
+/// running. A start that ends or still waits before this point leaves no such file.
 async fn listen(
     bind: SocketAddr,
     tls: Option<&TlsConfig>,
@@ -125,7 +154,7 @@ async fn listen(
         // says that it listens.
         tls::load_server_config_from(&tls.cert_path, &tls.key_path).map_err(|e| e.to_string())?;
     }
-    let listener = TcpListener::bind(bind)
+    let listener = bind_when_present(bind, ADDRESS_RETRY, || TcpListener::bind(bind))
         .await
         .map_err(|source| ServeError::Bind { addr: bind, source }.to_string())?;
     if let Some(path) = pid_file {
@@ -137,9 +166,20 @@ async fn listen(
 }
 
 async fn run_server(config: ServerConfig, pid_file: Option<&Path>) -> Result<(), String> {
-    let listener = listen(config.bind, config.tls.as_ref(), pid_file).await?;
+    let serve = async {
+        let listener = listen(config.bind, config.tls.as_ref(), pid_file).await?;
+        let scheme = if config.tls.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        let addr = listener.local_addr().unwrap_or(config.bind);
+        eprintln!("owr-api: listening on {scheme}://{addr}/");
+        serve_on(listener, config).await.map_err(|e| e.to_string())
+    };
+    // Ctrl-C ends the wait for the address too.
     tokio::select! {
-        result = serve_on(listener, config) => result.map_err(|e| e.to_string()),
+        result = serve => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
@@ -223,7 +263,6 @@ async fn run_production(args: Args) -> Result<(), String> {
         .chain(hostname)
         .collect();
     let tls = tls_config(&tls_dir, &sans)?;
-    eprintln!("owr-api: listening on https://{bind}/");
     let config = ServerConfig {
         bind,
         tls: Some(tls),
@@ -274,6 +313,51 @@ mod tests {
         let err = listen(taken, None, Some(&second)).await.unwrap_err();
         assert!(err.starts_with("binding "), "{err}");
         assert!(!second.exists());
+    }
+
+    /// 192.0.2.1 is reserved for documentation: no system has it.
+    const MISSING: &str = "192.0.2.1:0";
+
+    /// On the router the API is started before the LAN has its address. That is no error: the
+    /// start goes on (without a pid file) for as long as the address is missing.
+    #[tokio::test]
+    async fn a_listen_address_that_is_missing_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("owr-api.pid");
+        let start = listen(MISSING.parse().unwrap(), None, Some(&pid_file));
+        let ended = tokio::time::timeout(Duration::from_millis(600), start).await;
+        assert!(ended.is_err(), "the start ended: {ended:?}");
+        assert!(!pid_file.exists());
+    }
+
+    #[tokio::test]
+    async fn the_address_is_bound_as_soon_as_it_exists() {
+        let mut tries = 0;
+        let bound = bind_when_present(MISSING.parse().unwrap(), Duration::from_millis(1), || {
+            tries += 1;
+            std::future::ready(if tries < 4 {
+                Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable))
+            } else {
+                Ok(tries)
+            })
+        })
+        .await;
+        assert_eq!(bound.unwrap(), 4);
+    }
+
+    /// Only a missing address is waited for. An address that is taken, or a port this process
+    /// may not use, does not get better by waiting.
+    #[tokio::test]
+    async fn any_other_bind_error_ends_the_start_at_once() {
+        let mut tries = 0;
+        let bound: std::io::Result<()> =
+            bind_when_present(MISSING.parse().unwrap(), Duration::from_millis(1), || {
+                tries += 1;
+                std::future::ready(Err(std::io::Error::from(std::io::ErrorKind::AddrInUse)))
+            })
+            .await;
+        assert_eq!(bound.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(tries, 1);
     }
 
     /// An API that cannot serve must not say that it listens: with TLS files that do not
