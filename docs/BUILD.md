@@ -120,7 +120,8 @@ ubox, fstools, uci libs, ucode, libubox/libubus. The kept daemons also link
 `owr-init` is the kernel's default init and `/sbin/init`. `owr-init` must still run
 `/sbin/kmodloader` (from ubox) to load the kmods. Removed outright: dropbear, logd, urngd,
 urandom-seed, uci CLI, uclient-fetch, libustream, ca-bundle, mtd, firewall4, procd-ujail, apk,
-odhcpd (router advertisements come from `owr-apply netd`).
+odhcpd (router advertisements come from `owr-apply netd`). Never built, and the build fails if
+something selects them: uhttpd, uhttpd-mod-ubus, rpcd (`owr-api` replaces them).
 
 **Phase 2 removals:** patch base-files so procd/netifd/ubus/ubox/ucode are not installed and
 build the daemons without ubus; trim busybox to the rescue set; drop fitblk; signed kernel
