@@ -37,9 +37,10 @@ on EIO): use `linux::console_log`; clippy denies `print_stderr`/`print_stdout`.
    hostapd per radio (`dropbear -F -R` if
    `/etc/ferritewrt/ssh.enabled` exists). `owr-api` depends on `kmodloader` only, so an apply that
    fails or hangs does not hold the management UI back. The UI listens on the LAN address, though,
-   which `owr-apply boot` sets in its network step: started before that, `owr-api` exits and is
-   restarted with growing pauses (0.5 s to 30 s) until the address exists. When apply never gets
-   that far, `owr-api` ends up `failed` and the boot has failed (see Failsafe). Services whose
+   which `owr-apply boot` sets in its network step: started before that, `owr-api` waits for the
+   address, so a normal boot starts it once. While it waits it is not healthy, and like every
+   service that is not healthy 30 s after its start it is restarted (about every 36 s). When
+   apply never gets that far, the boot is overdue at the deadline (see Failsafe). Services whose
    rendered config is missing are skipped.
 
 Booted from an initramfs (`/` in `/proc/self/mountinfo` is tmpfs, ramfs or rootfs, or cannot be

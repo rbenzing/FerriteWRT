@@ -97,6 +97,15 @@ All notable changes to FerriteWRT are recorded here. The format follows
   Added). `p256` is now a test-only dependency of `owr-api`.
 
 ### Fixed
+- `owr-api` waits for its listen address instead of exiting when the system does not have it
+  yet. On the router it is started before `owr-apply boot` has given the LAN its address, so
+  in every boot it failed to bind, exited and was started again a few times, and those
+  failures stayed counted for 5 minutes (ten are the end of a service). Now a normal boot
+  starts it once. It tries the bind again every 250 ms and says once what it waits for; any
+  other bind error still ends the start. Consequence: a boot in which `owr-apply boot` fails
+  before its network step is reset at the boot deadline (240 s) instead of after about 2
+  minutes, because the API now waits where it used to fail; the third such boot is still a
+  failsafe boot. Not run on a router yet.
 - A boot counts as running only once the management API listens (`owr-init`, `owr-api`).
   Before, it counted as soon as `owr-api` had been started: an API that crashed before it
   listened, never listened, or could not get its address because `owr-apply boot` had failed
