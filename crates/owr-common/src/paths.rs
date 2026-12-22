@@ -14,6 +14,10 @@ pub const CONFIG_FILE: &str = "/etc/ferritewrt/config.toml";
 pub const RUN_DIR: &str = "/run/ferritewrt";
 /// init's control socket, inside [`RUN_DIR`].
 pub const INIT_SOCK: &str = "init.sock";
+/// The secret every request on [`INIT_SOCK`] starts with, inside [`RUN_DIR`] (0600). init
+/// makes a new one at each boot. Being able to read this file is what authorizes a request:
+/// root outside a sandbox can, and of the confined daemons only the management API.
+pub const INIT_TOKEN: &str = "init.token";
 /// pppd options of a `PPPoE` WAN, inside [`RUN_DIR`] (0600: it holds the password). Written
 /// by owr-apply; its presence is what makes owr-init start pppd.
 pub const PPPOE_CONF: &str = "pppoe-wan.conf";

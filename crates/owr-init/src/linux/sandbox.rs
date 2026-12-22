@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use landlock::{
-    ABI, Access, AccessFs, BitFlags, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
-    RulesetStatus,
+    ABI, Access, AccessFs, BitFlags, LandlockStatus, PathBeneath, PathFd, Ruleset, RulesetAttr,
+    RulesetCreatedAttr, RulesetStatus, Scope,
 };
 use rustix::io::Errno;
 use rustix::thread::{
@@ -29,6 +29,17 @@ use crate::sandbox::{
 
 /// Landlock ABI whose rights are handled (Linux 6.10+; older kernels get best effort).
 const LANDLOCK_ABI: ABI = ABI::V5;
+/// Landlock ABI from which signals can be kept inside the sandbox (Linux 6.12+).
+const SIGNAL_SCOPE_ABI: ABI = ABI::V6;
+
+/// What Landlock enforces on this kernel after [`landlock`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Enforced {
+    /// The file system rules. `false` on a kernel without Landlock.
+    files: bool,
+    /// Signals reach only processes inside the same sandbox. `false` before Linux 6.12.
+    signals: bool,
+}
 
 /// `libc` lacks this number for aarch64 musl; 294 is its asm-generic number, which aarch64 uses.
 #[cfg(target_arch = "aarch64")]
@@ -133,7 +144,7 @@ pub(super) fn confine(p: &Profile) -> Result<(), String> {
 pub fn restrict_files(p: &Profile) -> Result<bool, String> {
     super::spawn::prepare(p).map_err(|e| format!("preparing {}: {e}", p.name))?;
     set_no_new_privs(true).map_err(|e| format!("no_new_privs: {e}"))?;
-    landlock(p)
+    landlock(p).map(|enforced| enforced.files)
 }
 
 fn capability(c: Cap) -> CapabilitySet {
@@ -219,12 +230,17 @@ fn landlock_rules(p: &Profile) -> Vec<(PathBuf, BitFlags<AccessFs>)> {
     rules
 }
 
-/// `true` when the rules are enforced, `false` on a kernel without Landlock.
-fn landlock(p: &Profile) -> Result<bool, String> {
+/// Restrict the calling thread: the file system to the rules of `p`, and signals to the
+/// processes inside this sandbox (the daemon and what it starts). Every confined daemon runs
+/// as root, and root may signal any process: without the scope a daemon could stop another
+/// one, or send init the signal that means reboot or power-off.
+fn landlock(p: &Profile) -> Result<Enforced, String> {
     let err = |what: &str, e: &dyn std::fmt::Display| format!("landlock {what}: {e}");
     let mut ruleset = Ruleset::default()
         .handle_access(AccessFs::from_all(LANDLOCK_ABI))
         .map_err(|e| err("ruleset", &e))?
+        .scope(Scope::Signal)
+        .map_err(|e| err("signal scope", &e))?
         .create()
         .map_err(|e| err("create", &e))?;
     let named = |path: &Path| {
@@ -266,9 +282,26 @@ fn landlock(p: &Profile) -> Result<bool, String> {
             "sandbox {}: this kernel has no Landlock; file system access is not restricted",
             p.name
         ));
-        return Ok(false);
+        return Ok(Enforced {
+            files: false,
+            signals: false,
+        });
     }
-    Ok(true)
+    let signals = matches!(
+        status.landlock,
+        LandlockStatus::Available { effective_abi, .. } if effective_abi >= SIGNAL_SCOPE_ABI
+    );
+    if !signals {
+        console_log(format_args!(
+            "sandbox {}: this kernel's Landlock does not scope signals (Linux 6.12 does); the \
+             service can signal any process, init included",
+            p.name
+        ));
+    }
+    Ok(Enforced {
+        files: true,
+        signals,
+    })
 }
 
 fn seccomp() -> Result<(), String> {
@@ -401,6 +434,69 @@ mod tests {
             denied(&file_after),
             "the file grant stayed with the replaced file: {file_after:?}"
         );
+    }
+
+    /// A confined daemon is root, and root may signal every process: init, for which four
+    /// signals mean reboot or power-off, and every other daemon. The signal scope keeps a
+    /// daemon's signals inside its own sandbox, where the processes it starts itself are.
+    ///
+    /// Signal 0 asks the kernel whether a signal would be allowed and sends none. Landlock
+    /// confines the calling thread, so only the thread that asks is restricted. Needs no
+    /// root.
+    #[test]
+    fn a_confined_process_can_signal_what_it_started_and_nothing_else() {
+        use rustix::process::{Pid, test_kill_process};
+
+        let sleeper = || Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let allowed = |child: &std::process::Child| {
+            test_kill_process(Pid::from_child(child)).map_err(Errno::kind)
+        };
+        let profile = Profile {
+            name: "signal-probe".to_owned(),
+            keep_caps: Vec::new(),
+            read_files: Vec::new(),
+            read_dirs: Vec::new(),
+            write_files: Vec::new(),
+            write_trees: Vec::new(),
+            own_dirs: Vec::new(),
+            devices: Vec::new(),
+        };
+
+        let mut outside = sleeper();
+        assert_eq!(allowed(&outside), Ok(()), "unconfined, as root may");
+        let (enforced, to_outside, to_own) = std::thread::scope(|s| {
+            s.spawn(|| {
+                set_no_new_privs(true).unwrap();
+                let enforced = landlock(&profile).unwrap();
+                let to_outside = allowed(&outside);
+                // Started from inside the sandbox, like a helper of dnsmasq or pppd.
+                let mut own = sleeper();
+                let to_own = allowed(&own);
+                own.kill().unwrap();
+                own.wait().unwrap();
+                (enforced, to_outside, to_own)
+            })
+            .join()
+            .unwrap()
+        });
+        outside.kill().unwrap();
+        outside.wait().unwrap();
+
+        if !enforced.signals {
+            // Before Linux 6.12 nothing keeps the signal in; there is nothing to show.
+            assert!(
+                std::env::var_os(REQUIRE_LANDLOCK_ENV).is_none(),
+                "this kernel's Landlock does not scope signals: {enforced:?}"
+            );
+            assert_eq!(to_outside, Ok(()));
+            return;
+        }
+        assert_eq!(
+            to_outside,
+            Err(std::io::ErrorKind::PermissionDenied),
+            "a process outside the sandbox"
+        );
+        assert_eq!(to_own, Ok(()), "a process the sandbox started");
     }
 
     /// Set in the child run of [`confined_process_is_restricted`].

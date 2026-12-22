@@ -207,10 +207,17 @@ pub(super) async fn run(cfg: RuntimeConfig) -> Exit {
     let (tx, mut rx) = mpsc::channel::<Msg>(64);
     let (net_events, _) = broadcast::channel::<String>(64);
 
-    match control_sock::bind(&cfg.run_dir.join(owr_common::paths::INIT_SOCK)) {
-        Ok(listener) => {
+    // Drawing the token waits for the kernel's random number generator: say how long.
+    let opening = Instant::now();
+    match control_sock::open(&cfg.run_dir.join(owr_common::paths::INIT_SOCK)) {
+        Ok((listener, token)) => {
+            tracing::info!(
+                "control socket open, token drawn ({} ms)",
+                opening.elapsed().as_millis()
+            );
             tokio::spawn(control_sock::serve(
                 listener,
+                token,
                 cfg.journal.clone(),
                 tx.clone(),
             ));

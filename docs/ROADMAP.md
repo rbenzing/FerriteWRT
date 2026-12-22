@@ -69,11 +69,15 @@ Open:
     router: the sysctls alone span `NET_ADMIN`, `SYS_ADMIN` and `SYS_PTRACE`
     (`kernel.yama.ptrace_scope`), and a set that is one short makes the boot apply stop at
     a sysctl it treats as critical, before the firewall and the daemon files.
-  - **Next:** init has to know who asks on its control socket. Today every confined
-    daemon is uid 0 and can ask init for what the API can: a reboot, and an upgrade to a
-    genuine older release with the settings wiped (`SECURITY.md`). Either separate users
-    for the daemons, or a secret that only the API and unconfined processes can read
-    (the sandbox profiles already decide who reads what in the run directory).
+  - Init knows who asks on its control socket. **Done in code, not yet on hardware**: a
+    request counts only when it starts with the token init writes to
+    `/run/ferritewrt/init.token` at each boot, and of the confined daemons only the
+    management API can read that file; and every profile scopes signals (Landlock, Linux
+    6.12), so a confined daemon cannot send init the signals that mean reboot or power-off
+    either. Before, every confined daemon could ask init for what the API can: a reboot,
+    and an upgrade to a genuine older release with the settings wiped. Left: separate users
+    for the daemons would hold without Landlock too, and would let init refuse a connection
+    instead of a request (`SECURITY.md`).
   - Route the `owr` command's changes through the applier too.
 - Replace dnsmasq with a Rust DHCPv4 server + forwarding resolver (`owr-dns`, hickory-based).
 - Drop busybox from the production image (rescue shell only in initramfs image). Audited, not

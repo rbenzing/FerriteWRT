@@ -140,8 +140,14 @@ Who changes what while the router runs:
 A request to the applier carries no content. What it installs is the file in the API's
 directory, which it reads once and checks again itself; which leases it converges with are
 the files in the network daemon's directory. Requests are answered one at a time, so two
-changes never converge at once. Profiles: `crates/owr-init/src/sandbox.rs`; the applier:
-`crates/owr-apply/src/{applier,ipc,serve}.rs`; limits: `SECURITY.md`.
+changes never converge at once. Init, too, is asked over a socket (restarts, reboot, upgrade,
+the journal), and serves a request only when it starts with the token it writes to
+`/run/ferritewrt/init.token` at each boot: the applier and the `owr` command read it as root,
+the management API through its profile, and no other confined daemon can. Init also reboots
+or powers off on a signal; the profiles keep a confined daemon's signals inside its own
+sandbox. Profiles:
+`crates/owr-init/src/sandbox.rs`; the applier: `crates/owr-apply/src/{applier,ipc,serve}.rs`;
+init's socket: `crates/owr-init/src/control.rs`; limits: `SECURITY.md`.
 
 ## Build/image
 

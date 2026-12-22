@@ -1224,15 +1224,18 @@ dependencies = [
 name = "owr-init"
 version = "0.3.0"
 dependencies = [
+ "hex",
  "landlock",
  "libc",
  "owr-board",
  "owr-common",
  "owr-upgrade",
+ "proptest",
  "rustix",
  "seccompiler",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror",
  "tokio",
