@@ -187,9 +187,11 @@ IPv6 router advertisements) are done. Every crate compiles for the router target
 (`aarch64-unknown-linux-musl`, static, no C toolchain required), the pure logic is
 unit-tested on the host, the Linux paths run as root under WSL, every rendered firewall
 ruleset loads into a real kernel in CI, and the UI is verified in a browser. The latest
-release is v0.3.0. **Not yet flashed to hardware.** Still open: confining the
-management API (it needs privilege separation first), a Rust DHCP/DNS server in place of
-dnsmasq. The hand-off state and the next hardware
+stable release is v0.3.0; on a DHCP or static WAN its confined dnsmasq loses the ISP's DNS
+servers (workaround in the status document below). v0.3.1-rc.1 is the pre-release that fixes
+it and confines the management API and the network daemon; v0.3.1 follows once it boots on a
+router. **Not yet flashed to hardware.** Still open: confining the applier, a Rust DHCP/DNS
+server in place of dnsmasq. The hand-off state and the next hardware
 session are in
 [docs/STATUS.md](docs/STATUS.md); what comes after in [docs/ROADMAP.md](docs/ROADMAP.md).
 

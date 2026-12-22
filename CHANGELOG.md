@@ -6,6 +6,8 @@ All notable changes to FerriteWRT are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1-rc.1] - 2026-12-22
+
 ### Security
 - **Init serves its control socket only to who holds its token.** Every confined daemon runs
   as root and can connect to `/run/ferritewrt/init.sock`; until now init did what any of

@@ -13,8 +13,13 @@ touching a router.
   **Known defect in v0.3.0 (and both release candidates), found by reading the code:** on a
   DHCP or static WAN the confined dnsmasq is refused the ISP's DNS server list once it is
   replaced, so hosts on the LAN would get no name resolution. `touch
-  /etc/ferritewrt/sandbox.off` and a reboot avoid it; the fix is on `main` (CHANGELOG
-  `[Unreleased]`, "Fixed") and needs a v0.3.1.
+  /etc/ferritewrt/sandbox.off` and a reboot avoid it; the fix is in v0.3.1-rc.1 (CHANGELOG
+  `[0.3.1-rc.1]`, "Fixed").
+- **Release candidate:** **v0.3.1-rc.1** (2026-12-22, GitHub pre-release), the image for the
+  first hardware boot. It is the first image built from the moved OpenWrt pin (kernel
+  6.18.68) and the first without `odhcp6c`. Not checked yet: that the release workflow
+  builds it, its downloads (`owr release verify`, `owr upgrade --check`), and a boot.
+  v0.3.1 follows once it boots; anything that fails is fixed and shipped as the next `-rc.N`.
 - **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
@@ -35,7 +40,7 @@ touching a router.
   running only once the management API listens, and is overdue after 240 s instead of 120 s;
   `owr-api` waits for the LAN address instead of exiting when it is started before the
   network is configured.
-- **On `main` since v0.3.0** (see `CHANGELOG.md` `[Unreleased]`): no new function. One MAC
+- **In v0.3.1-rc.1 since v0.3.0** (see `CHANGELOG.md` `[0.3.1-rc.1]`): no new function. One MAC
   address type in `owr-common` for the settings and both plans (`owr-net` no longer reads a
   signed part such as `+a` as valid); a configuration save validates the document once;
   `owr-init` holds service times as durations (service file keys unchanged). The OpenWrt
@@ -44,9 +49,10 @@ touching a router.
   merged: the pin moved from `c1bd42c934` to `c6e8112eb4`, which is kernel 6.18.60 to
   6.18.68 (CI named that change as a notice on the pull request) and 1541 OpenWrt commits in
   all, among them changes to the Wi-Fi driver stack (the `mac80211` patches) and to the
-  MediaTek boot loader packages. **No image has been built from the new pin**: CI proved only
-  that the board's config survives it. Before the next release: a dry run of the release
-  workflow, then a boot on a router (`docs/BUILD.md`). Fixed since: the dnsmasq sandbox
+  MediaTek boot loader packages. **No image had been built from the new pin** before this
+  release candidate: CI proved only that the board's config survives it, so the release run
+  of the rc is the first build, and a boot on a router comes before v0.3.1
+  (`docs/BUILD.md`). Fixed since v0.3.0: the dnsmasq sandbox
   defect above (the DNS list moved to `/run/ferritewrt/dns/`, which the profile grants as a
   directory), and both DHCP clients no longer follow a server into renewing every second
   (floors of 30 s). `odhcp6c` left the image. More generated-input tests (`owr-net`,
@@ -62,9 +68,9 @@ touching a router.
   sandbox keeps a daemon's signals from every process it did not start (init reboots on a
   signal too), so a taken-over dnsmasq, hostapd, pppd or `owr-netd` can no longer have init
   reboot or upgrade the router. Not seen yet: an image built without `odhcp6c`, and any of this on a router.
-- **Waiting on the owner:** boot the v0.3.0 initramfs image on the Flint 2 with the
-  checklist below; anything that fails is fixed and shipped as v0.3.1
-  (`docs/VERSIONING.md`).
+- **Waiting on the owner:** boot the v0.3.1-rc.1 initramfs image on the Flint 2 with the
+  checklist below (not v0.3.0: see its defect above). If it works, release v0.3.1
+  (`docs/VERSIONING.md`); anything that fails is fixed and shipped as the next `-rc.N`.
 - **Next work without hardware**: little is left that can be proven without a router. Of
   the privilege separation, separate users for the confined daemons and routing the `owr`
   command through the applier can be built here; confining the applier itself cannot
@@ -94,7 +100,7 @@ touching a router.
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
 | Cross-compilation | Every binary builds as a static-PIE executable for `aarch64-unknown-linux-musl` with no C toolchain; CI checks the ELF and starts each one under qemu-user (see "Binary hardening") |
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
-| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot: boot its initramfs image first (see below) |
+| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. The release run of v0.3.1-rc.1 is not checked yet; its initramfs image is the one to boot first (see below) |
 | Dependency policy | `cargo deny check` clean: no C/asm crates, permissive licenses, no advisories |
 
 Linux-only code paths are exercised by `scripts/linux-tests.sh` (builds the test
@@ -157,7 +163,7 @@ command line. The GL-MT6000 DTS appends `root=PARTLABEL=rootfs rootwait` to ever
 the initramfs one included, so v0.2.0 would have mounted the router's existing
 `rootfs_data` partition and overlaid it. v0.2.1 decides from the filesystem at `/`
 (tmpfs after OpenWrt's initramfs `/init`, squashfs on a flash boot) and leaves storage
-alone when in doubt. Use v0.2.1 or later; for the first hardware session use v0.3.0-rc.1:
+alone when in doubt. Use v0.2.1 or later; for the first hardware session use v0.3.1-rc.1:
 in v0.2.1 owr-init starts the management API from `/usr/bin/owr-api`, which the image does
 not contain, so the web UI does not come up.
 
@@ -183,7 +189,7 @@ Procedure details (U-Boot variables, addresses) are in [BUILD.md](BUILD.md).
    From v0.3.0 the WAN lease comes from `owr-netd`: `owr status` lists it running,
    `/run/ferritewrt/netd/lease-eth1.json` holds the lease (`/run/ferritewrt/lease-eth1.json`
    in v0.3.0), and `/run/ferritewrt/netd.json` shows what it runs.
-   On builds after v0.3.0, `owr-api` and `owr-netd` are confined and `owr status` lists the
+   From v0.3.1-rc.1, `owr-api` and `owr-netd` are confined and `owr status` lists the
    applier `owr-applyd`. Check: the UI loads and a saved change takes effect (the journal of
    `owr-applyd` says `settings installed`); the WAN gets its address after a lease (the
    journal of `owr-netd` says `lease applied`); the journal has no

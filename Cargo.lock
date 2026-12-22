@@ -1063,7 +1063,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "owr-api"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "owr-apply"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "clap",
  "insta",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "owr-board"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "owr-cli"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "argon2",
  "base64",
@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "owr-common"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "proptest",
  "serde",
@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "owr-config"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "base64",
  "ipnet",
@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "owr-fw"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "insta",
  "ipnet",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "owr-init"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "hex",
  "landlock",
@@ -1246,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "owr-net"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "futures-util",
  "ipnet",
@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "owr-upgrade"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "owr-wifi"
-version = "0.3.0"
+version = "0.3.1-rc.1"
 dependencies = [
  "insta",
  "owr-common",

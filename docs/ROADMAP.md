@@ -58,18 +58,19 @@ Open:
   `owr-apply` integration (a /64 per bridge, `accept_ra`, `+ipv6`, persisted lease, DNS) and
   the firewall, which already served IPv6 (a test pins it). Left: an rc to try it on hardware,
   and `IA_NA` for an ISP that insists on a DHCPv6 address (the WAN address is SLAAC today).
-- Confine `owr-api`, `owr-apply` and `owr-netd`. **Done in code, not yet on hardware**:
+- Confine `owr-api`, `owr-apply` and `owr-netd`. **Done in v0.3.1-rc.1, not yet on hardware**:
   privilege separation. `owr-api` and `owr-netd` run under sandbox profiles and change
   nothing themselves; the applier service `owr-applyd` (`owr-apply serve`) installs the
   settings the API staged and converges the network with the daemon's leases, one request
   at a time, over a socket that takes three words and no content. Left:
-  - A boot on the router with both profiles on (an rc first: a profile that is too tight
-    keeps the API from starting, and `sandbox.off` is the only way around it).
+  - A boot on the router with both profiles on (v0.3.1-rc.1 is the rc for it: a profile
+    that is too tight keeps the API from starting, and `sandbox.off` is the only way around
+    it).
   - Confine the applier and `owr-apply boot`. Their capability set has to be found on the
     router: the sysctls alone span `NET_ADMIN`, `SYS_ADMIN` and `SYS_PTRACE`
     (`kernel.yama.ptrace_scope`), and a set that is one short makes the boot apply stop at
     a sysctl it treats as critical, before the firewall and the daemon files.
-  - Init knows who asks on its control socket. **Done in code, not yet on hardware**: a
+  - Init knows who asks on its control socket. **Done in v0.3.1-rc.1, not yet on hardware**: a
     request counts only when it starts with the token init writes to
     `/run/ferritewrt/init.token` at each boot, and of the confined daemons only the
     management API can read that file; and every profile scopes signals (Landlock, Linux
