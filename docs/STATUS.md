@@ -15,11 +15,14 @@ touching a router.
   replaced, so hosts on the LAN would get no name resolution. `touch
   /etc/ferritewrt/sandbox.off` and a reboot avoid it; the fix is in v0.3.1-rc.1 (CHANGELOG
   `[0.3.1-rc.1]`, "Fixed").
-- **Release candidate:** **v0.3.1-rc.1** (2026-12-22, GitHub pre-release), the image for the
-  first hardware boot. It is the first image built from the moved OpenWrt pin (kernel
-  6.18.68) and the first without `odhcp6c`. Not checked yet: that the release workflow
-  builds it, its downloads (`owr release verify`, `owr upgrade --check`), and a boot.
-  v0.3.1 follows once it boots; anything that fails is fixed and shipped as the next `-rc.N`.
+- **Release candidate:** **v0.3.1-rc.1** (tagged 2026-12-22, published by the release
+  workflow as a GitHub pre-release), the image for the first hardware boot. It is the first
+  image built from the moved OpenWrt pin and the first without `odhcp6c`; the build took
+  about an hour. Its downloads were checked with `owr release verify` and
+  `owr upgrade --check` (the signature, every hash, and "FerriteWRT 0.3.1-rc.1 for
+  glinet_gl-mt6000"), and its manifest names kernel 6.18.68 and the pinned OpenWrt commit.
+  Not checked yet: a boot. v0.3.1 follows once it boots; anything that fails is fixed and
+  shipped as the next `-rc.N`.
 - **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
@@ -51,7 +54,7 @@ touching a router.
   all, among them changes to the Wi-Fi driver stack (the `mac80211` patches) and to the
   MediaTek boot loader packages. **No image had been built from the new pin** before this
   release candidate: CI proved only that the board's config survives it, so the release run
-  of the rc is the first build, and a boot on a router comes before v0.3.1
+  of the rc was the first build (it succeeded), and a boot on a router comes before v0.3.1
   (`docs/BUILD.md`). Fixed since v0.3.0: the dnsmasq sandbox
   defect above (the DNS list moved to `/run/ferritewrt/dns/`, which the profile grants as a
   directory), and both DHCP clients no longer follow a server into renewing every second
@@ -67,7 +70,8 @@ touching a router.
   at each boot, which of the confined daemons only the management API can read, and the
   sandbox keeps a daemon's signals from every process it did not start (init reboots on a
   signal too), so a taken-over dnsmasq, hostapd, pppd or `owr-netd` can no longer have init
-  reboot or upgrade the router. Not seen yet: an image built without `odhcp6c`, and any of this on a router.
+  reboot or upgrade the router. Not seen yet: what the rc image contains (it was built, not
+  unpacked), and any of this on a router.
 - **Waiting on the owner:** boot the v0.3.1-rc.1 initramfs image on the Flint 2 with the
   checklist below (not v0.3.0: see its defect above). If it works, release v0.3.1
   (`docs/VERSIONING.md`); anything that fails is fixed and shipped as the next `-rc.N`.
@@ -100,7 +104,7 @@ touching a router.
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
 | Cross-compilation | Every binary builds as a static-PIE executable for `aarch64-unknown-linux-musl` with no C toolchain; CI checks the ELF and starts each one under qemu-user (see "Binary hardening") |
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
-| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. The release run of v0.3.1-rc.1 is not checked yet; its initramfs image is the one to boot first (see below) |
+| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. v0.3.1-rc.1 is published as a pre-release and its downloads pass the same checks; its initramfs image is the one to boot first (see below) |
 | Dependency policy | `cargo deny check` clean: no C/asm crates, permissive licenses, no advisories |
 
 Linux-only code paths are exercised by `scripts/linux-tests.sh` (builds the test
