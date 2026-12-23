@@ -6,6 +6,28 @@ All notable changes to FerriteWRT are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **A weekly check for known CVEs in the C parts of the image** (the `cve` workflow,
+  `scripts/cve-check.mjs`). `cargo deny` covered the Rust code only; nothing said when a
+  version the pinned tree builds had a published CVE. The check reads from the expanded
+  config which packages the image contains, with the version and CPE id the tree records,
+  and looks each one up in the NVD: by exact version, or for a git snapshot such as hostapd
+  by what was published since its date. A CVE fails the check until the pin moves past it
+  or it is recorded in `build/openwrt/cve-review.json` with the reason. The kernel is
+  counted and not gated. It also runs on pull requests that move the pin or change a
+  config, and on no others (`docs/BUILD.md`, "Known CVEs in the C components", with the
+  limits).
+- First result, looked up with the versions the pin of v0.3.1-rc.1 builds: the NVD has no
+  CVE for dnsmasq 2.93, pppd 2.5.5, nftables 1.1.7, musl 1.2.6, libnftnl, libmnl, json-c,
+  e2fsprogs and f2fs-tools, and none for hostapd published since its snapshot. Four are
+  recorded as not reachable in this image: three in busybox 1.38.0 (awk and the ash shell,
+  which read no network input here) and one in mbedtls 3.6.8 (needs an LLVM compiler; the
+  image is built with GCC).
+
+### Changed
+- The CI config job's board loop moved into `scripts/ci-configs.sh`, which the `cve`
+  workflow shares.
+
 ## [0.3.1-rc.1] - 2026-12-22
 
 ### Security

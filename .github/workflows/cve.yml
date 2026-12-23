@@ -1,0 +1,61 @@
+name: cve
+
+# Known CVEs in the C parts of the image: the packages and the kernel that come from the
+# pinned OpenWrt tree (docs/BUILD.md, "Known CVEs"). The Rust code is covered by
+# `cargo deny` in ci.yml.
+#
+# A CVE is published whether or not anything is pushed here, so this runs every week. It
+# also runs on a pull request that changes what the image contains (the pin, the configs,
+# a board) or the check itself, and never on any other: a new CVE or an unreachable NVD
+# does not turn an unrelated pull request red.
+on:
+  schedule:
+    - cron: "17 5 * * 1"  # Mondays 05:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - upstream/openwrt
+      - .gitmodules
+      - build/openwrt/**
+      - build/build-image.sh
+      - boards/**
+      - scripts/cve-check.mjs
+      - scripts/cve-check.test.mjs
+      - scripts/ci-configs.sh
+      - scripts/openwrt-pin.sh
+      - .github/workflows/cve.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cve-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cve:
+    name: known CVEs in the C parts of the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: tests of the check
+        run: node --test scripts/
+      - name: the pinned OpenWrt commit (submodule pointer upstream/openwrt)
+        id: pin
+        run: echo "rev=$(scripts/openwrt-pin.sh)" >> "$GITHUB_OUTPUT"
+      - name: cache the OpenWrt checkout
+        uses: actions/cache@v6
+        with:
+          path: ~/openwrt
+          key: openwrt-tree-${{ steps.pin.outputs.rev }}
+          restore-keys: openwrt-tree-
+      - name: what each board's image contains
+        run: scripts/ci-configs.sh "$HOME/openwrt" --inventory
+      - name: look every component up in the NVD
+        # Exit 1: a CVE nobody reviewed (build/openwrt/cve-review.json). Exit 2: the NVD
+        # could not be asked; run the workflow again. Both are annotations on the check run.
+        run: node scripts/cve-check.mjs check --review build/openwrt/cve-review.json build/out/components-*.json
