@@ -112,28 +112,9 @@ jobs:
           path: ~/openwrt
           key: openwrt-tree-${{ steps.pin.outputs.rev }}
           restore-keys: openwrt-tree-
-      - name: OpenWrt build prerequisites (what make defconfig needs)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            build-essential bzip2 file gawk gettext libncurses-dev libssl-dev python3 \
-            python3-setuptools rsync unzip wget zlib1g-dev
       - name: expand each board's config and verify every setting took effect
         # Every boards/*.toml is checked, so a new board is covered without editing CI.
-        # All boards run; the step fails at the end if any did.
-        run: |
-          failed=""
-          for f in boards/*.toml; do
-            b=$(basename "$f" .toml)
-            echo "::group::$b"
-            if build/build-image.sh --board "$b" --openwrt-dir "$HOME/openwrt" --config-only --jobs 2; then
-              cp build/out/resolved.diffconfig "build/out/resolved-$b.diffconfig" 2>/dev/null || true
-            else
-              failed="$failed $b"
-            fi
-            echo "::endgroup::"
-          done
-          [ -z "$failed" ] || { echo "::error::config check failed for:$failed"; exit 1; }
+        run: scripts/ci-configs.sh "$HOME/openwrt"
       - name: kernel version at the pin
         # Dependabot proposes a newer pin every week. Such a pull request gets a notice that
         # names the kernel change, readable without the logs (the check run's annotations).

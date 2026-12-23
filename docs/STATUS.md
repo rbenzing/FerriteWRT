@@ -106,6 +106,7 @@ touching a router.
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
 | Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. v0.3.1-rc.1 is published as a pre-release and its downloads pass the same checks; its initramfs image is the one to boot first (see below) |
 | Dependency policy | `cargo deny check` clean: no C/asm crates, permissive licenses, no advisories |
+| Known CVEs in the C components | `scripts/cve-check.mjs`: its logic is unit-tested (`node --test scripts/`), and the lookup was run against the live NVD with the versions of the pinned tree (four CVEs, each reviewed in `build/openwrt/cve-review.json`). The inventory from a real expanded config runs in the `cve` workflow only |
 
 Linux-only code paths are exercised by `scripts/linux-tests.sh` (builds the test
 binaries for x86_64 musl and runs them as root inside the WSL `docker-desktop` distro;

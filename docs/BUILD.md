@@ -168,6 +168,56 @@ To move the pin by hand, stage the new commit and commit the change:
 sources without git history (a source archive) cannot read the pointer: pass
 `--openwrt-rev <commit>`.
 
+## Known CVEs in the C components
+
+`cargo deny` covers the Rust code. What comes from the pinned tree is covered by
+`scripts/cve-check.mjs`, run by the `cve` workflow (`.github/workflows/cve.yml`):
+
+1. **Inventory.** After a board's config is expanded, the script reads which packages the
+   config builds into the image (`CONFIG_PACKAGE_<name>=y`) and, from the tree's package
+   list, the version and the CPE id of each. Nothing is listed by hand, so a package that
+   enters the image is checked from then on.
+2. **Lookup.** Every component is looked up in the [NVD](https://nvd.nist.gov). A package
+   with a release number (dnsmasq, pppd, busybox, mbedtls, nftables, musl) is asked for by
+   its exact version, and the NVD evaluates the version ranges of its records. A git
+   snapshot (hostapd) has no release number: it is asked for by product, and every CVE
+   published since the snapshot's date counts.
+3. **Review.** A CVE fails the check until the pin moves to a version that has the fix or
+   until it is recorded in `build/openwrt/cve-review.json` with the reason it does not
+   apply to the image or is accepted. An entry that no longer matches anything is reported
+   as stale. This is the counterpart of the advisory list in `deny.toml`.
+
+It runs every Monday, on a pull request that changes what the image contains (the pin, a
+config, a board) or the check itself, and by hand (Actions, `cve`, "Run workflow"). It does
+not run on other pull requests: a newly published CVE or an unreachable NVD must not turn
+unrelated work red. The result is on the check run as annotations: what was looked up,
+each unreviewed CVE with its rating and link, stale entries. When the NVD cannot be asked
+the run fails and says so; it is never counted as clean. GitHub mails a failed scheduled
+run to whoever last changed the schedule, and stops scheduled runs in a repository without
+activity for 60 days.
+
+When it fails: read the CVE; if the pinned version is affected, wait for (or bring forward)
+the pin update that fixes it; if the image is not affected, add an entry with the reason.
+
+Limits:
+- **The kernel is counted, not gated.** Its version matches well over a hundred records,
+  most for code the image does not build. The remedy is the weekly pin update, and the
+  count is in the report.
+- The NVD lists a CVE for a product only once it has analysed it, which can take weeks.
+- A fix that the tree backports as a patch without raising the version still matches by
+  version; it is then a review entry that names the patch.
+- A snapshot is judged by date: a CVE published before the snapshot but fixed upstream only
+  after it is missed.
+- Packages without a CPE id cannot be looked up and are named in the report. These are
+  the OpenWrt-own programs and libraries (`netifd`, `procd`, `ubus`, `ubox`, `libubox`,
+  `ucode`): inert here, except `kmodloader` and the libraries dnsmasq and hostapd link
+  ("C components in the image"). nftables and the C library have none in the tree
+  either; the script supplies theirs.
+- It checks the tree `main` is pinned to, not the images of earlier releases.
+
+Run it locally with `node --test scripts/` (its tests) and, given an expanded tree,
+the two commands at the head of the script.
+
 ## Adding another board
 
 See [PORTING.md](PORTING.md). In short: `boards/<profile>.toml`,
