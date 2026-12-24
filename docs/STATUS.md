@@ -1,9 +1,17 @@
-# Project status (2026-12-22)
+# Project status (2026-12-24)
 
 Where FerriteWRT stands and what the next hardware session must do. Read this before
 touching a router.
 
 ## Resume here
+- **No published image can boot (found 2026-12-24).** Every version from v0.2.0 to
+  v0.3.1-rc.1 mounts a tmpfs on `/run` as a required step while the root is read-only, and
+  the image has no `/run` directory: the boot ends in the rescue shell with "base mounts
+  failed", from flash and from the initramfs image. Established by listing the root file
+  system of the v0.3.1-rc.1 sysupgrade image and by reading the source of each tag; not
+  observed, since no image has run on a router. Fixed on `main` (the overlay ships `/run`
+  and the image build checks it). **Do not use any published image for the first hardware
+  session: tag a new release candidate from `main` first.**
 - **Released:** **v0.3.0** (tagged and published 2026-12-22 by the release workflow): signed upgrades, confined daemons, the Rust network daemon, PPPoE, WAN IPv6 with
   DHCPv6 prefix delegation, and what is listed under "since rc.2" below. It was tagged
   without a boot on a router: no v0.3.0 build, the release candidates included, has run on
@@ -30,8 +38,7 @@ touching a router.
   `/usr/bin/setsid`), so it has no controlling terminal and Ctrl-C is expected not to stop
   a command: on these images run nothing in the rescue shell that does not end by itself
   (`ping -c 3`, not `ping`). Fixed on `main`.
-  Not checked yet: a boot. v0.3.1 follows once it boots; anything that fails is fixed and
-  shipped as the next `-rc.N`.
+  It cannot boot (first point above); the next release candidate replaces it.
 - **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
@@ -82,15 +89,15 @@ touching a router.
   reboot or upgrade the router. Not seen yet: any of this on a router.
 - **On `main` since v0.3.1-rc.1** (CHANGELOG `[Unreleased]`): the weekly check for known
   CVEs in the C components (the `cve` workflow; it ran on the reference board's config and
-  on a pin update); the console shell's `setsid` path is fixed; the image build fails when
-  a program the Rust code runs is missing from the root filesystem (`IMAGE_PROGRAMS` in
-  `build/build-image.sh`, tied to the code by a test). That build check has not run yet:
-  the next release workflow run is its first. Also seen in the image list and not changed:
+  on a pin update); the root file system has `/run`; the console shell's `setsid` path is
+  fixed; the image build fails when a program the Rust code runs, or a directory `owr-init`
+  mounts on, is missing from the root filesystem (`IMAGE_PROGRAMS` and `IMAGE_DIRS` in
+  `build/build-image.sh`, tied to the code by tests). Those build checks have not run yet:
+  the next release workflow run is their first. Also seen in the image list and not changed:
   the optional SSH service runs `/usr/sbin/dropbear`, which no image contains, so turning
   SSH on in the settings gives a failing service and no SSH.
-- **Waiting on the owner:** boot the v0.3.1-rc.1 initramfs image on the Flint 2 with the
-  checklist below (not v0.3.0: see its defect above), minding its console defect, or tag
-  an rc.2 from `main` first, which has the fix. If it works, release v0.3.1
+- **Waiting on the owner:** tag v0.3.1-rc.2 from `main`, then boot its initramfs image on
+  the Flint 2 with the checklist below. If it works, release v0.3.1
   (`docs/VERSIONING.md`); anything that fails is fixed and shipped as the next `-rc.N`.
 - **Next work without hardware**: little is left that can be proven without a router. Of
   the privilege separation, separate users for the confined daemons and routing the `owr`
@@ -121,7 +128,7 @@ touching a router.
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
 | Cross-compilation | Every binary builds as a static-PIE executable for `aarch64-unknown-linux-musl` with no C toolchain; CI checks the ELF and starts each one under qemu-user (see "Binary hardening") |
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
-| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. v0.3.1-rc.1 is published as a pre-release and its downloads pass the same checks; its initramfs image is the one to boot first (see below) |
+| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. v0.3.1-rc.1 is published as a pre-release and its downloads pass the same checks. None of these images can boot ("Resume here", first point) |
 | Dependency policy | `cargo deny check` clean: no C/asm crates, permissive licenses, no advisories |
 | Known CVEs in the C components | `scripts/cve-check.mjs`: its logic is unit-tested (`node --test scripts/*.test.mjs`), and the `cve` workflow ran it in CI on the reference board's expanded config (PR #35): 16 components looked up, four CVEs, each reviewed in `build/openwrt/cve-review.json`; the kernel matches 142 records (counted, not gated). Not looked up: 47 packages without a CPE id, among them the Wi-Fi drivers (cfg80211, mac80211, mt76). The scheduled Monday run has not fired yet |
 
@@ -185,9 +192,10 @@ command line. The GL-MT6000 DTS appends `root=PARTLABEL=rootfs rootwait` to ever
 the initramfs one included, so v0.2.0 would have mounted the router's existing
 `rootfs_data` partition and overlaid it. v0.2.1 decides from the filesystem at `/`
 (tmpfs after OpenWrt's initramfs `/init`, squashfs on a flash boot) and leaves storage
-alone when in doubt. Use v0.2.1 or later; for the first hardware session use v0.3.1-rc.1:
-in v0.2.1 owr-init starts the management API from `/usr/bin/owr-api`, which the image does
-not contain, so the web UI does not come up.
+alone when in doubt. In v0.2.1 owr-init starts the management API from `/usr/bin/owr-api`,
+which the image does not contain. None of this matters in practice: no image up to
+v0.3.1-rc.1 gets past its first mounts ("Resume here"). For the first hardware session use
+the release candidate after v0.3.1-rc.1.
 
 ## First hardware session (initramfs, nothing is written to flash)
 

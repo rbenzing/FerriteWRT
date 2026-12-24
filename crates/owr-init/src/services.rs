@@ -197,6 +197,7 @@ pub fn parse_services_toml(text: &str) -> Result<Vec<ServiceSpec>, toml::de::Err
 mod tests {
     use super::*;
     use crate::manager::Manager;
+    use crate::test_repo::{image_build_script, script_list};
 
     fn ctx() -> ServiceContext {
         ServiceContext {
@@ -210,14 +211,6 @@ mod tests {
 
     fn names(specs: &[ServiceSpec]) -> Vec<&str> {
         specs.iter().map(|s| s.name.as_str()).collect()
-    }
-
-    /// `build/build-image.sh`, or `None` when the repository is not visible (a cross-built
-    /// test binary on another OS); the host run covers those tests.
-    fn image_build_script() -> Option<String> {
-        let script =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/build-image.sh");
-        std::fs::read_to_string(script).ok()
     }
 
     /// pppd's fixed DNS path is linked by the image build to the file dnsmasq reads and the
@@ -244,12 +237,8 @@ mod tests {
         let Some(script) = image_build_script() else {
             return;
         };
-        let installed: Vec<String> = script
-            .lines()
-            .find_map(|l| l.strip_prefix("REQUIRED_BINS=("))
-            .and_then(|l| l.split(')').next())
-            .unwrap()
-            .split_whitespace()
+        let installed: Vec<String> = script_list(&script, "REQUIRED_BINS")
+            .iter()
             .map(|b| format!("/sbin/{b}"))
             .collect();
         let mut with_ssh = ctx();
@@ -282,13 +271,7 @@ mod tests {
         let Some(script) = image_build_script() else {
             return;
         };
-        let mut required: Vec<&str> = script
-            .lines()
-            .find_map(|l| l.strip_prefix("IMAGE_PROGRAMS=("))
-            .and_then(|l| l.split(')').next())
-            .unwrap()
-            .split_whitespace()
-            .collect();
+        let mut required = script_list(&script, "IMAGE_PROGRAMS");
         required.sort_unstable();
 
         let mut with_ssh = ctx();
