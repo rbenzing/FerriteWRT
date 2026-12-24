@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: "22"
       - name: tests of the check
-        run: node --test scripts/
+        run: node --test scripts/*.test.mjs
       - name: the pinned OpenWrt commit (submodule pointer upstream/openwrt)
         id: pin
         run: echo "rev=$(scripts/openwrt-pin.sh)" >> "$GITHUB_OUTPUT"

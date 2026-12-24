@@ -212,10 +212,12 @@ Limits:
   the OpenWrt-own programs and libraries (`netifd`, `procd`, `ubus`, `ubox`, `libubox`,
   `ucode`): inert here, except `kmodloader` and the libraries dnsmasq and hostapd link
   ("C components in the image"). nftables and the C library have none in the tree
-  either; the script supplies theirs.
+  either; the script supplies theirs. The package list holds a placeholder for the C
+  library's version, so that one is read from `toolchain/musl/common.mk`; a config that
+  does not use musl leaves the C library named as unchecked.
 - It checks the tree `main` is pinned to, not the images of earlier releases.
 
-Run it locally with `node --test scripts/` (its tests) and, given an expanded tree,
+Run it locally with `node --test scripts/*.test.mjs` (its tests) and, given an expanded tree,
 the two commands at the head of the script.
 
 ## Adding another board

@@ -33,7 +33,9 @@ for f in boards/*.toml; do
     if [ "$inventory" -eq 1 ]; then
       node scripts/cve-check.mjs inventory \
         --packageinfo "$openwrt_dir/tmp/.packageinfo" --config "$openwrt_dir/.config" \
-        --kernel-source "build/out/$b.kernel-source" --out "build/out/components-$b.json" \
+        --kernel-source "build/out/$b.kernel-source" \
+        --musl-makefile "$openwrt_dir/toolchain/musl/common.mk" \
+        --out "build/out/components-$b.json" \
         || failed="$failed $b"
     fi
   else
