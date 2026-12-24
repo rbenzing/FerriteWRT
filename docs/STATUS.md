@@ -23,14 +23,19 @@ touching a router.
   replaced, so hosts on the LAN would get no name resolution. `touch
   /etc/ferritewrt/sandbox.off` and a reboot avoid it; the fix is in v0.3.1-rc.1 (CHANGELOG
   `[0.3.1-rc.1]`, "Fixed").
-- **Release candidate:** **v0.3.1-rc.2** (2026-12-24, GitHub pre-release), the image for the
-  first hardware boot. Its root file system has `/run`, its console shell finds `setsid`,
-  and it is the first image whose build checks that the programs the code runs and the
-  directories `owr-init` mounts on are in the root file system. Not checked yet: that the
-  release workflow builds it (the first run of those build checks), its downloads
-  (`owr release verify`, `owr upgrade --check`), that `/run` is in its image, and a boot.
-  v0.3.1 follows once it boots; anything that fails is fixed and shipped as the next
-  `-rc.N`.
+- **Release candidate:** **v0.3.1-rc.2** (tagged 2026-12-24, published by the release
+  workflow as a GitHub pre-release), the image for the first hardware boot. Its console
+  shell finds `setsid`, and it is the first image whose build checks that the programs the
+  code runs and the directories `owr-init` mounts on are in the root file system: the
+  release run, which fails when one is missing, succeeded (the image build took about 80
+  minutes). Its downloads were checked with `owr release verify` and `owr upgrade --check`
+  (the signature, every hash, and "FerriteWRT 0.3.1-rc.2 for glinet_gl-mt6000"), and its
+  manifest names kernel 6.18.68 and the pinned OpenWrt commit. Both root file systems were
+  listed (869 entries each). The one in the sysupgrade image has `/run`, and its file list
+  differs from v0.3.1-rc.1's by that directory only. The one in the initramfs image has it
+  too, and its start script copies every top-level directory to a tmpfs and starts
+  `/sbin/init`, which is `owr-init`. Not checked yet: a boot. v0.3.1 follows once it boots;
+  anything that fails is fixed and shipped as the next `-rc.N`.
 - **Release candidate before it:** **v0.3.1-rc.1** (tagged 2026-12-22, published by the
   release workflow as a GitHub pre-release). It is the first
   image built from the moved OpenWrt pin and the first without `odhcp6c`; the build took
@@ -100,8 +105,8 @@ touching a router.
   on a pin update); the root file system has `/run`; the console shell's `setsid` path is
   fixed; the image build fails when a program the Rust code runs, or a directory `owr-init`
   mounts on, is missing from the root filesystem (`IMAGE_PROGRAMS` and `IMAGE_DIRS` in
-  `build/build-image.sh`, tied to the code by tests). Those build checks have not run yet:
-  the release run of this rc is their first. The pinned OpenWrt commit moved from
+  `build/build-image.sh`, tied to the code by tests). Those build checks ran for the first
+  time in the release run of this rc, and passed. The pinned OpenWrt commit moved from
   `c6e8112eb4` to `fe23acf365` (78 commits, kernel still 6.18.68, nothing in the MediaTek
   target or the Wi-Fi driver stack), and `tokio` and `libc` were updated. Also seen in the
   image list and not changed:
@@ -139,7 +144,7 @@ touching a router.
 | Network daemon (`owr-apply netd`) | Router advertisements checked byte for byte over a veth pair on Linux (WSL), including the rate-limited answer to a solicitation; shutdown on SIGTERM tested; the DHCP lease hand-off reuses the apply path |
 | Cross-compilation | Every binary builds as a static-PIE executable for `aarch64-unknown-linux-musl` with no C toolchain; CI checks the ELF and starts each one under qemu-user (see "Binary hardening") |
 | OpenWrt image build | Runs in the release workflow (Docker); kernel and package config checked line by line; every board's config checked on each push |
-| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. v0.3.1-rc.1 is published as a pre-release and its downloads pass the same checks. None of these images can boot ("Resume here", first point) |
+| Releases | v0.2.0, v0.2.1, v0.3.0 and the pre-releases v0.3.0-rc.1 and v0.3.0-rc.2 published by the release workflow: factory, sysupgrade and initramfs images, `SHA256SUMS` signed with the release key, provenance attestations. The v0.3.0 run was the first of the workflow with pinned actions and an uncached signing tool, and its downloads pass `owr release verify`. v0.3.0 is published without a hardware boot. v0.3.1-rc.1 and v0.3.1-rc.2 are published as pre-releases and their downloads pass the same checks. No image before v0.3.1-rc.2 can boot ("Resume here", first point) |
 | Dependency policy | `cargo deny check` clean: no C/asm crates, permissive licenses, no advisories |
 | Known CVEs in the C components | `scripts/cve-check.mjs`: its logic is unit-tested (`node --test scripts/*.test.mjs`), and the `cve` workflow ran it in CI on the reference board's expanded config (PR #35): 16 components looked up, four CVEs, each reviewed in `build/openwrt/cve-review.json`; the kernel matches 142 records (counted, not gated). Not looked up: 47 packages without a CPE id, among them the Wi-Fi drivers (cfg80211, mac80211, mt76). The scheduled Monday run has not fired yet |
 
