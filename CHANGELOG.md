@@ -17,12 +17,17 @@ All notable changes to FerriteWRT are recorded here. The format follows
   counted and not gated. It also runs on pull requests that move the pin or change a
   config, and on no others (`docs/BUILD.md`, "Known CVEs in the C components", with the
   limits).
-- First result, looked up with the versions the pin of v0.3.1-rc.1 builds: the NVD has no
-  CVE for dnsmasq 2.93, pppd 2.5.5, nftables 1.1.7, musl 1.2.6, libnftnl, libmnl, json-c,
-  e2fsprogs and f2fs-tools, and none for hostapd published since its snapshot. Four are
-  recorded as not reachable in this image: three in busybox 1.38.0 (awk and the ash shell,
-  which read no network input here) and one in mbedtls 3.6.8 (needs an LLVM compiler; the
-  image is built with GCC).
+- First result, for the reference board with the versions the pin of v0.3.1-rc.1 builds
+  (16 components looked up): the NVD has no CVE for dnsmasq 2.93, pppd 2.5.5, nftables
+  1.1.7, musl 1.2.6, libnftnl, libmnl, json-c, e2fsprogs, f2fs-tools, util-linux, mtd-utils
+  and iw, and none published since their snapshots for hostapd and trusted-firmware-a. Four
+  are recorded as not reachable in this image: three in busybox 1.38.0 (awk and the ash
+  shell, which read no network input here) and one in mbedtls 3.6.8 (needs an LLVM
+  compiler; the image is built with GCC). The kernel's version matches 142 records.
+- What the check cannot look up, because the tree gives it no CPE id: 47 packages, named
+  in every report. The one that matters is the Wi-Fi driver stack (cfg80211, mac80211,
+  mt76), which is kernel code built from separate sources; the rest is OpenWrt's own
+  programs, firmware files and the bootloader (`docs/BUILD.md`, the limits).
 
 ### Changed
 - The CI config job's board loop moved into `scripts/ci-configs.sh`, which the `cve`

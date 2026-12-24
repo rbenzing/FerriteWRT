@@ -120,8 +120,11 @@ ubox, fstools, uci libs, ucode, libubox/libubus. The kept daemons also link
 `owr-init` is the kernel's default init and `/sbin/init`. `owr-init` must still run
 `/sbin/kmodloader` (from ubox) to load the kmods. Removed outright: dropbear, logd, urngd,
 urandom-seed, uci CLI, uclient-fetch, libustream, ca-bundle, mtd, firewall4, procd-ujail, apk,
-odhcpd and odhcp6c (router advertisements and the DHCPv6 client are `owr-apply netd`). Never built, and the build fails if
-something selects them: uhttpd, uhttpd-mod-ubus, rpcd (`owr-api` replaces them).
+odhcpd and odhcp6c (router advertisements and the DHCPv6 client are `owr-apply netd`).
+Also selected through dependencies, as the inventory of the CVE check shows, and started by
+nothing: `iw`, `wifi-scripts`, `ubi-utils`, `ustp`, `usign`, `fit-check-sign`. Never built,
+and the build fails if something selects them: uhttpd, uhttpd-mod-ubus, rpcd (`owr-api`
+replaces them).
 
 **Phase 2 removals:** patch base-files so procd/netifd/ubus/ubox/ucode are not installed and
 build the daemons without ubus; trim busybox to the rescue set; drop fitblk; signed kernel
@@ -208,13 +211,26 @@ Limits:
   version; it is then a review entry that names the patch.
 - A snapshot is judged by date: a CVE published before the snapshot but fixed upstream only
   after it is missed.
-- Packages without a CPE id cannot be looked up and are named in the report. These are
-  the OpenWrt-own programs and libraries (`netifd`, `procd`, `ubus`, `ubox`, `libubox`,
-  `ucode`): inert here, except `kmodloader` and the libraries dnsmasq and hostapd link
-  ("C components in the image"). nftables and the C library have none in the tree
-  either; the script supplies theirs. The package list holds a placeholder for the C
-  library's version, so that one is read from `toolchain/musl/common.mk`; a config that
-  does not use musl leaves the C library named as unchecked.
+- Packages without a CPE id cannot be looked up and are named in the report: 47 of the
+  reference board's, against 16 components that are looked up. They are:
+  - **the Wi-Fi drivers** (`kmod-cfg80211`, `kmod-mac80211`, `kmod-mt76-*`, `kmod-mt7915e`).
+    This is kernel code that the tree builds from its own sources (a backports release and
+    an mt76 snapshot), not from the kernel's. Its CVEs are filed under the Linux kernel
+    with the kernel's version ranges, so neither a lookup nor the kernel count describes
+    it. It is the part of the image that parses radio frames, and it follows the weekly
+    pin update like the kernel;
+  - the OpenWrt-own programs and libraries (`netifd`, `procd`, `ubus`, `ubox`, `libubox`,
+    `uci`, `ucode`, `fstools`, `wifi-scripts`, `ustp`): inert here, except `kmodloader`
+    and the libraries dnsmasq and hostapd link ("C components in the image");
+  - firmware files, the regulatory database, the bootloader packages the target builds,
+    and `libgcc`.
+- nftables and the C library have no CPE id in the tree either; the script supplies
+  theirs. The package list holds a placeholder for the C library's version, so that one is
+  read from `toolchain/musl/common.mk`; a config that does not use musl leaves the C
+  library named as unchecked.
+- "In the image" means selected by the expanded config (`=y`). That includes packages
+  the target builds next to the image, such as the bootloader and its firmware
+  (`trusted-firmware-a-*`, which has a CPE id and is looked up).
 - It checks the tree `main` is pinned to, not the images of earlier releases.
 
 Run it locally with `node --test scripts/*.test.mjs` (its tests) and, given an expanded tree,
