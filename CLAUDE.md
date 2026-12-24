@@ -24,7 +24,7 @@ cargo test --workspace
 bash scripts/linux-tests.sh [-p crate]    # Linux paths: musl test binaries run as root in WSL
 cargo deny check
 bash scripts/check-version.sh [--tag vX.Y.Z]
-node --test scripts/                      # tests of scripts/cve-check.mjs (CVEs in the C parts)
+node --test scripts/*.test.mjs            # tests of scripts/cve-check.mjs (CVEs in the C parts)
 cargo xbuild                              # release router binaries (aarch64 musl, static)
 cargo run -p owr-apply -- render --what fw|net|wifi|dnsmasq|netd|pppoe --board boards/glinet_gl-mt6000.toml --config <file>
 ```
@@ -35,12 +35,14 @@ no Docker daemon needed). Its output can be long: redirect it to a file in the s
 ## The gate (before every commit)
 
 fmt, clippy with zero warnings on all three targets, host tests, Linux tests, `cargo deny`,
-version compliance, and `node --test scripts/` when a script it covers changed. Docs are part of the gate: every
-step that changes behaviour or finishes a piece of the roadmap updates STATUS, ROADMAP, the
-CHANGELOG `[Unreleased]` and the crate README in the same commit, and a step is not done until
-they match the code. CI (`.github/workflows/ci.yml`) runs the same plus the OpenWrt config
-check of every board and `scripts/check-nft.sh` (every rendered firewall ruleset is loaded
-into a real kernel in a network namespace; fixtures in `build/nft-check/`).
+version compliance, and `node --test scripts/*.test.mjs` when a script it covers changed
+(not `node --test scripts/`: Node 22, which CI uses, does not search a directory). Docs are
+part of the gate: every step that changes behaviour or finishes a piece of the roadmap updates
+STATUS, ROADMAP, the CHANGELOG `[Unreleased]` and the crate README in the same commit, and a
+step is not done until they match the code. CI (`.github/workflows/ci.yml`) runs the same
+plus the OpenWrt config check of every board and `scripts/check-nft.sh` (every rendered
+firewall ruleset is loaded into a real kernel in a network namespace; fixtures in
+`build/nft-check/`).
 
 ## Rules the code follows
 
