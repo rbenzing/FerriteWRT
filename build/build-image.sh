@@ -31,6 +31,11 @@ REQUIRED_BINS=(owr-init owr-api owr-apply owr)
 # verify_rootfs fails the build when one is not in the image, and a test in owr-init
 # (services.rs) fails when the code and this list differ.
 IMAGE_PROGRAMS=(/sbin/kmodloader /bin/sh /usr/bin/setsid /usr/sbin/mkfs.ext4 /usr/sbin/mkfs.f2fs /usr/sbin/dnsmasq /usr/sbin/hostapd /usr/sbin/pppd /usr/sbin/nft)
+# Directories of the image's root that owr-init mounts something on. The root is read-only
+# then, so they must be in the image: /run, /overlay and /mnt come from build/rootfs-overlay,
+# the others from the tree's base files. verify_rootfs checks each; tests in owr-init
+# (mounts.rs) tie the list to the mount plans and to the overlay.
+IMAGE_DIRS=(/proc /sys /dev /run /tmp /overlay /mnt)
 # Where /etc/ppp/resolv.conf points: owr_common::paths::{RUN_DIR, PPP_RESOLV}.
 PPP_RESOLV_TARGET=/run/ferritewrt/resolv.conf.ppp
 
@@ -371,6 +376,12 @@ verify_rootfs() {
     [ -x "$root/sbin/$b" ] || die "$root/sbin/$b missing"
   done
   [ -f "$root/etc/ferritewrt/board.toml" ] || die "$root/etc/ferritewrt/board.toml missing"
+  # owr-init mounts on these while the root is still read-only: without one of them the boot
+  # ends in the rescue shell before anything else runs.
+  local d
+  for d in "${IMAGE_DIRS[@]}"; do
+    [ -d "$root$d" ] && [ ! -L "$root$d" ] || die "$d is not a directory in the image rootfs (found: $(ls -ld "$root$d" 2>&1)); owr-init mounts on it (IMAGE_DIRS)"
+  done
   # What the Rust code executes from the tree's packages. -x follows a relative symlink
   # (hostapd -> wpad, sh -> busybox) inside the rootfs. An absolute one would be followed on
   # the build host instead, so it is refused and not guessed at.
@@ -388,7 +399,7 @@ verify_rootfs() {
     || die "$root/usr/share/ferritewrt/release.pub missing or not keys/release.pub"
   [ "$(readlink "$root/etc/ppp/resolv.conf" || true)" = "$PPP_RESOLV_TARGET" ] \
     || die "$root/etc/ppp/resolv.conf is not a symlink to $PPP_RESOLV_TARGET (found: $(ls -l "$root/etc/ppp/resolv.conf" 2>&1)); PPPoE DNS would not reach dnsmasq"
-  log "rootfs check: /sbin/init -> owr-init, ${REQUIRED_BINS[*]} in /sbin, ${IMAGE_PROGRAMS[*]}, board.toml, release.pub and the pppd DNS link present"
+  log "rootfs check: /sbin/init -> owr-init, ${REQUIRED_BINS[*]} in /sbin, ${IMAGE_PROGRAMS[*]}, the mount points ${IMAGE_DIRS[*]}, board.toml, release.pub and the pppd DNS link present"
 }
 
 # --- (g)(h) collect and summarise ------------------------------------------------

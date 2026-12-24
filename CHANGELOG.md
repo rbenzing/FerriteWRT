@@ -36,6 +36,17 @@ All notable changes to FerriteWRT are recorded here. The format follows
   list, or the list one the code does not run. Until now a wrong path showed on a router.
 
 ### Fixed
+- **No image could boot: the root file system had no `/run`.** `owr-init` mounts a tmpfs on
+  `/run` as the first required step after `/proc`, `/sys` and `/dev`, while the root is
+  still read-only, and the image did not contain that directory: neither the tree's base
+  files nor `build/rootfs-overlay` ship it. The mount fails, and the boot ends in the rescue
+  shell with "base mounts failed", from flash and from the initramfs image alike. This is
+  so in every version from v0.2.0 to v0.3.1-rc.1 (the source of each tag mounts `/run` and
+  ships no such directory; the file list of the v0.3.1-rc.1 image shows it missing). Found
+  by listing that image; no image has been booted on a router yet. The overlay now ships
+  `/run`, the image build fails when a directory `owr-init` mounts on is missing from the
+  root file system (`IMAGE_DIRS` in `build/build-image.sh`), and tests tie that list to
+  the mount plans and to the overlay.
 - **The console shell had no session of its own.** `owr-init` looked for `setsid` at
   `/bin/setsid`; busybox installs it to `/usr/bin/setsid`, so the wrapper was skipped in
   every image so far: the rescue shell shared init's session, had no controlling terminal

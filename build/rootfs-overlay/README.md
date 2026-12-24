@@ -36,6 +36,10 @@ owr-init creates on first boot on the writable overlay.
   packages.
 
 ## Mount points required by owr-init
-`/mnt`, `/overlay` and `/rom` must exist in the read-only squashfs root: owr-init stages the
-data partition at `/overlay`, builds the overlayfs root at `/mnt` and pivots the old root to `/rom`.
-The empty directories here (with `.gitkeep`) make `files/` carry them into the image.
+`/run`, `/mnt`, `/overlay` and `/rom` must exist in the read-only squashfs root: owr-init
+mounts a tmpfs on `/run` before anything else of its own, stages the data partition at
+`/overlay`, builds the overlayfs root at `/mnt` and pivots the old root to `/rom`. The empty
+directories here (with `.gitkeep`) make `files/` carry them into the image. The tree's base
+files have no `/run`: up to v0.3.1-rc.1 this directory was missing here too, and no image
+could get past its first mounts. The build now checks every directory owr-init mounts on
+(`IMAGE_DIRS` in `build-image.sh`), and a test fails when one of this project's is not here.

@@ -23,6 +23,8 @@ pub mod mounts;
 pub mod sandbox;
 pub mod service;
 pub mod services;
+#[cfg(test)]
+mod test_repo;
 pub mod uevent;
 pub mod watchdog;
 

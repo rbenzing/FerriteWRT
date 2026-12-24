@@ -644,6 +644,64 @@ mod tests {
         );
     }
 
+    /// The directories of the image's own root that the boot mounts something on. That root
+    /// is read-only, so the image must contain every one of them: `IMAGE_DIRS` in
+    /// `build/build-image.sh`, which the image build checks in the root file system.
+    /// v0.3.1-rc.1 and every image before it had no `/run`.
+    #[test]
+    fn every_mount_point_on_the_image_root_is_required_in_the_image() {
+        let Some(script) = crate::test_repo::image_build_script() else {
+            return;
+        };
+        let mut required = crate::test_repo::script_list(&script, "IMAGE_DIRS");
+        required.sort_unstable();
+
+        let mut steps = base_plan();
+        steps.extend(storage_plan(&board().storage).unwrap());
+        steps.extend(root_plan(true, BootMode::Normal));
+        steps.extend(root_plan(true, BootMode::Failsafe));
+        let mut mounted: Vec<&str> = Vec::new();
+        let mut on_root: Vec<String> = Vec::new();
+        for step in &steps {
+            let (MountStep::Mount { target, .. } | MountStep::Overlay { target, .. }) = step else {
+                continue;
+            };
+            let target = target.to_str().unwrap();
+            // Below an earlier mount, the directory is on that file system and not in the image.
+            let below_a_mount = mounted.iter().any(|m| {
+                target
+                    .strip_prefix(m)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            });
+            if !below_a_mount {
+                on_root.push(target.to_owned());
+            }
+            mounted.push(target);
+        }
+        on_root.sort_unstable();
+        on_root.dedup();
+        assert_eq!(on_root, required);
+    }
+
+    /// `/proc`, `/sys`, `/dev` and `/tmp` come with the tree's base files. The other mount
+    /// points are this project's, and the root file system overlay carries them into the image.
+    #[test]
+    fn the_rootfs_overlay_ships_the_mount_points_the_tree_does_not() {
+        let Some(root) = crate::test_repo::root() else {
+            return;
+        };
+        let script = crate::test_repo::image_build_script().unwrap();
+        for dir in crate::test_repo::script_list(&script, "IMAGE_DIRS") {
+            if ["/proc", "/sys", "/dev", "/tmp"].contains(&dir.as_str()) {
+                continue;
+            }
+            let shipped = root
+                .join("build/rootfs-overlay")
+                .join(dir.trim_start_matches('/'));
+            assert!(shipped.is_dir(), "{} is missing", shipped.display());
+        }
+    }
+
     #[test]
     fn run_and_tmp_are_hardened_tmpfs() {
         for step in base_plan() {
