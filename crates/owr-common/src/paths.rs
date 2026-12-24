@@ -8,6 +8,8 @@ pub const BOARD_FILE: &str = "/etc/ferritewrt/board.toml";
 /// content, deliberately outside [`CONFIG_DIR`]: settings survive an upgrade, the key must
 /// come from the new image.
 pub const RELEASE_KEY_FILE: &str = "/usr/share/ferritewrt/release.pub";
+/// `nft` from the image's nftables package: loads the firewall ruleset.
+pub const NFT_BIN: &str = "/usr/sbin/nft";
 /// Persistent, user-editable system configuration.
 pub const CONFIG_FILE: &str = "/etc/ferritewrt/config.toml";
 /// Runtime state (tmpfs): rendered daemon configs, sockets, pid files.

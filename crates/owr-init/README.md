@@ -62,8 +62,10 @@ time limits of the two steps together (60 s + 120 s; a test holds them together)
 boot is not taken for a failed one. An API that listened and fails later does not undo
 "running". Failsafe skips the persistent overlay (tmpfs upper layer;
 config untouched) and runs only `kmodloader` plus a console `/bin/sh` (also used if
-`/sbin/owr-apply` is missing). Console programs run under `setsid -c` (busybox `setsid` must be in
-the image) so Ctrl-C does not reach init; without it they share init's session.
+`/sbin/owr-apply` is missing). Console programs run under `setsid -c` (busybox
+`/usr/bin/setsid`; the image build fails without it) so Ctrl-C reaches the program and not init;
+without it they share init's session and have no controlling terminal. Up to v0.3.1-rc.1 the
+path was `/bin/setsid`, which no image has, so those images run the console shell without it.
 Long-press reset = factory reset: marker `/overlay/.factory-reset`, wiped at next boot. Refused with
 an error in the journal during failsafe (the overlay there is a tmpfs) and without a data partition.
 

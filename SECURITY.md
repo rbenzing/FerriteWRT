@@ -56,8 +56,9 @@ kernel or the kept C daemons, and side channels on the SoC.
   nftables, musl and the rest that the pinned tree builds in) are looked up in the NVD by
   version every week; a CVE fails that check until the pin moves past it or it is recorded
   with the reason it does not apply (`build/openwrt/cve-review.json`). The kernel is
-  counted, not gated: it follows the weekly pin update. Limits in `docs/BUILD.md`, "Known
-  CVEs in the C components".
+  counted, not gated: it follows the weekly pin update. Not covered: packages the tree
+  gives no CPE id, which includes the Wi-Fi drivers (cfg80211, mac80211, mt76); they too
+  follow the pin update. All limits in `docs/BUILD.md`, "Known CVEs in the C components".
 - **Kernel hardening** (see `build/openwrt/kernel-config.fragment`): stack protector
   strong, ARM64 pointer authentication and userspace BTI, zeroed stack variables,
   init-on-alloc, seccomp, Landlock +

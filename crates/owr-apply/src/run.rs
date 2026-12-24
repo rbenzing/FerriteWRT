@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use owr_board::Board;
-use owr_common::paths::{LEASE_DIR, RUN_DIR};
+use owr_common::paths::{LEASE_DIR, NFT_BIN, RUN_DIR};
 use owr_config::{Config, LanIpv6};
 use owr_net::NetPlan;
 use tracing::{Instrument, error, info, info_span, warn};
@@ -64,7 +64,7 @@ impl Default for Paths {
         Self {
             run_dir: PathBuf::from(RUN_DIR),
             lease_dir: Path::new(RUN_DIR).join(LEASE_DIR),
-            nft_bin: PathBuf::from("/usr/sbin/nft"),
+            nft_bin: PathBuf::from(NFT_BIN),
             hostname_file: PathBuf::from("/proc/sys/kernel/hostname"),
             ula_file: ula::default_path(),
         }

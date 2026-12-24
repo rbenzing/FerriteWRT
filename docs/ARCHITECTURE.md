@@ -27,7 +27,7 @@ Adding a router is described in [PORTING.md](PORTING.md).
 | Storage/mounts | fstools (block, mount_root) | owr-init mounts (squashfs rootfs + f2fs/ext4 overlay on a GPT partition) | UBI is planned |
 | Upgrade | sysupgrade + fwtool | **owr-upgrade** (verify the signed release bundle, write kernel + rootfs, keep settings); run by owr-init | single slot: the reference board has no second kernel/rootfs partition |
 | Shell | busybox ash | busybox kept for rescue console only; no shell in the control plane | phase 2 removal |
-| SSH | dropbear | optional, off by default; phase 2: russh | |
+| SSH | dropbear | off by default, and no image contains dropbear yet: the service fails if it is turned on; phase 2: russh | |
 | Package manager | opkg/apk | none: immutable, signed image | security |
 
 ## Crate map

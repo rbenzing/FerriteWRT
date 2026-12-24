@@ -17,12 +17,30 @@ All notable changes to FerriteWRT are recorded here. The format follows
   counted and not gated. It also runs on pull requests that move the pin or change a
   config, and on no others (`docs/BUILD.md`, "Known CVEs in the C components", with the
   limits).
-- First result, looked up with the versions the pin of v0.3.1-rc.1 builds: the NVD has no
-  CVE for dnsmasq 2.93, pppd 2.5.5, nftables 1.1.7, musl 1.2.6, libnftnl, libmnl, json-c,
-  e2fsprogs and f2fs-tools, and none for hostapd published since its snapshot. Four are
-  recorded as not reachable in this image: three in busybox 1.38.0 (awk and the ash shell,
-  which read no network input here) and one in mbedtls 3.6.8 (needs an LLVM compiler; the
-  image is built with GCC).
+- First result, for the reference board with the versions the pin of v0.3.1-rc.1 builds
+  (16 components looked up): the NVD has no CVE for dnsmasq 2.93, pppd 2.5.5, nftables
+  1.1.7, musl 1.2.6, libnftnl, libmnl, json-c, e2fsprogs, f2fs-tools, util-linux, mtd-utils
+  and iw, and none published since their snapshots for hostapd and trusted-firmware-a. Four
+  are recorded as not reachable in this image: three in busybox 1.38.0 (awk and the ash
+  shell, which read no network input here) and one in mbedtls 3.6.8 (needs an LLVM
+  compiler; the image is built with GCC). The kernel's version matches 142 records.
+- What the check cannot look up, because the tree gives it no CPE id: 47 packages, named
+  in every report. The one that matters is the Wi-Fi driver stack (cfg80211, mac80211,
+  mt76), which is kernel code built from separate sources; the rest is OpenWrt's own
+  programs, firmware files and the bootloader (`docs/BUILD.md`, the limits).
+
+- **The image build fails when a program the Rust code runs is not in the image.**
+  `build/build-image.sh` lists them (`IMAGE_PROGRAMS`: `kmodloader`, the shell, `setsid`,
+  both `mkfs`, `dnsmasq`, `hostapd`, `pppd`, `nft`) and checks each in the root filesystem
+  the images are cut from; a test fails when the code names a program that is not on the
+  list, or the list one the code does not run. Until now a wrong path showed on a router.
+
+### Fixed
+- **The console shell had no session of its own.** `owr-init` looked for `setsid` at
+  `/bin/setsid`; busybox installs it to `/usr/bin/setsid`, so the wrapper was skipped in
+  every image so far: the rescue shell shared init's session, had no controlling terminal
+  and Ctrl-C did not reach the program running in it. Found by listing the root filesystem
+  inside the published v0.3.1-rc.1 sysupgrade image, the first time an image was unpacked.
 
 ### Changed
 - The CI config job's board loop moved into `scripts/ci-configs.sh`, which the `cve`
