@@ -6,6 +6,8 @@ All notable changes to FerriteWRT are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1-rc.2] - 2026-12-24
+
 ### Added
 - **A weekly check for known CVEs in the C parts of the image** (the `cve` workflow,
   `scripts/cve-check.mjs`). `cargo deny` covered the Rust code only; nothing said when a
@@ -56,6 +58,13 @@ All notable changes to FerriteWRT are recorded here. The format follows
 ### Changed
 - The CI config job's board loop moved into `scripts/ci-configs.sh`, which the `cve`
   workflow shares.
+- The pinned OpenWrt commit moved from `c6e8112eb4` to `fe23acf365` (Dependabot): 78
+  commits. The kernel stays 6.18.68. For the reference board the change is three files
+  among the generic kernel backports; nothing in the MediaTek target, the Wi-Fi driver
+  stack or a package of the image. The CVE check ran on the pull request with the result
+  above. No image had been built from this pin before this release candidate.
+- Dependency updates merged from Dependabot: `tokio` 1.55.0 (with `mio` 1.2.6) and `libc`
+  0.2.192.
 
 ## [0.3.1-rc.1] - 2026-12-22
 

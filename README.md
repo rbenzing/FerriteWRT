@@ -188,11 +188,11 @@ IPv6 router advertisements) are done. Every crate compiles for the router target
 unit-tested on the host, the Linux paths run as root under WSL, every rendered firewall
 ruleset loads into a real kernel in CI, and the UI is verified in a browser. The latest
 stable release is v0.3.0; on a DHCP or static WAN its confined dnsmasq loses the ISP's DNS
-servers (workaround in the status document below). v0.3.1-rc.1 is the pre-release that fixes
-it and confines the management API and the network daemon. **No image published so far can
+servers (workaround in the status document below). The v0.3.1 release candidates fix it and
+confine the management API and the network daemon. **No image before v0.3.1-rc.2 can
 boot**: the root file system lacks `/run`, which `owr-init` mounts on first (found by
-unpacking the v0.3.1-rc.1 image; fixed on `main`, the next release candidate carries it).
-v0.3.1 follows once that one boots on a router. **Not yet flashed to hardware.** Still
+unpacking the v0.3.1-rc.1 image). v0.3.1-rc.2 is the pre-release for the first boot;
+v0.3.1 follows once it boots on a router. **Not yet flashed to hardware.** Still
 open: confining the applier, a Rust DHCP/DNS server in place of dnsmasq. The hand-off state
 and the next hardware session are in
 [docs/STATUS.md](docs/STATUS.md); what comes after in [docs/ROADMAP.md](docs/ROADMAP.md).

@@ -4,14 +4,14 @@ Where FerriteWRT stands and what the next hardware session must do. Read this be
 touching a router.
 
 ## Resume here
-- **No published image can boot (found 2026-12-24).** Every version from v0.2.0 to
+- **No image before v0.3.1-rc.2 can boot (found 2026-12-24).** Every version from v0.2.0 to
   v0.3.1-rc.1 mounts a tmpfs on `/run` as a required step while the root is read-only, and
   the image has no `/run` directory: the boot ends in the rescue shell with "base mounts
   failed", from flash and from the initramfs image. Established by listing the root file
   system of the v0.3.1-rc.1 sysupgrade image and by reading the source of each tag; not
-  observed, since no image has run on a router. Fixed on `main` (the overlay ships `/run`
-  and the image build checks it). **Do not use any published image for the first hardware
-  session: tag a new release candidate from `main` first.**
+  observed, since no image has run on a router. Fixed in v0.3.1-rc.2 (the overlay ships
+  `/run` and the image build checks it). **Use no earlier image for the first hardware
+  session.**
 - **Released:** **v0.3.0** (tagged and published 2026-12-22 by the release workflow): signed upgrades, confined daemons, the Rust network daemon, PPPoE, WAN IPv6 with
   DHCPv6 prefix delegation, and what is listed under "since rc.2" below. It was tagged
   without a boot on a router: no v0.3.0 build, the release candidates included, has run on
@@ -23,8 +23,16 @@ touching a router.
   replaced, so hosts on the LAN would get no name resolution. `touch
   /etc/ferritewrt/sandbox.off` and a reboot avoid it; the fix is in v0.3.1-rc.1 (CHANGELOG
   `[0.3.1-rc.1]`, "Fixed").
-- **Release candidate:** **v0.3.1-rc.1** (tagged 2026-12-22, published by the release
-  workflow as a GitHub pre-release), the image for the first hardware boot. It is the first
+- **Release candidate:** **v0.3.1-rc.2** (2026-12-24, GitHub pre-release), the image for the
+  first hardware boot. Its root file system has `/run`, its console shell finds `setsid`,
+  and it is the first image whose build checks that the programs the code runs and the
+  directories `owr-init` mounts on are in the root file system. Not checked yet: that the
+  release workflow builds it (the first run of those build checks), its downloads
+  (`owr release verify`, `owr upgrade --check`), that `/run` is in its image, and a boot.
+  v0.3.1 follows once it boots; anything that fails is fixed and shipped as the next
+  `-rc.N`.
+- **Release candidate before it:** **v0.3.1-rc.1** (tagged 2026-12-22, published by the
+  release workflow as a GitHub pre-release). It is the first
   image built from the moved OpenWrt pin and the first without `odhcp6c`; the build took
   about an hour. Its downloads were checked with `owr release verify` and
   `owr upgrade --check` (the signature, every hash, and "FerriteWRT 0.3.1-rc.1 for
@@ -37,8 +45,8 @@ touching a router.
   console shell runs without `setsid` (the code named `/bin/setsid`, the image has
   `/usr/bin/setsid`), so it has no controlling terminal and Ctrl-C is expected not to stop
   a command: on these images run nothing in the rescue shell that does not end by itself
-  (`ping -c 3`, not `ping`). Fixed on `main`.
-  It cannot boot (first point above); the next release candidate replaces it.
+  (`ping -c 3`, not `ping`). Fixed in v0.3.1-rc.2.
+  It cannot boot (first point above); v0.3.1-rc.2 replaces it.
 - **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
   static-PIE, checked in CI by starting each under qemu-user; `humantime` is replaced by
   `owr_common::time` (no `deny.toml` exception left); the kernel version is read from the
@@ -87,17 +95,20 @@ touching a router.
   sandbox keeps a daemon's signals from every process it did not start (init reboots on a
   signal too), so a taken-over dnsmasq, hostapd, pppd or `owr-netd` can no longer have init
   reboot or upgrade the router. Not seen yet: any of this on a router.
-- **On `main` since v0.3.1-rc.1** (CHANGELOG `[Unreleased]`): the weekly check for known
+- **In v0.3.1-rc.2 since v0.3.1-rc.1** (CHANGELOG `[0.3.1-rc.2]`): the weekly check for known
   CVEs in the C components (the `cve` workflow; it ran on the reference board's config and
   on a pin update); the root file system has `/run`; the console shell's `setsid` path is
   fixed; the image build fails when a program the Rust code runs, or a directory `owr-init`
   mounts on, is missing from the root filesystem (`IMAGE_PROGRAMS` and `IMAGE_DIRS` in
   `build/build-image.sh`, tied to the code by tests). Those build checks have not run yet:
-  the next release workflow run is their first. Also seen in the image list and not changed:
+  the release run of this rc is their first. The pinned OpenWrt commit moved from
+  `c6e8112eb4` to `fe23acf365` (78 commits, kernel still 6.18.68, nothing in the MediaTek
+  target or the Wi-Fi driver stack), and `tokio` and `libc` were updated. Also seen in the
+  image list and not changed:
   the optional SSH service runs `/usr/sbin/dropbear`, which no image contains, so turning
   SSH on in the settings gives a failing service and no SSH.
-- **Waiting on the owner:** tag v0.3.1-rc.2 from `main`, then boot its initramfs image on
-  the Flint 2 with the checklist below. If it works, release v0.3.1
+- **Waiting on the owner:** boot the v0.3.1-rc.2 initramfs image on the Flint 2 with the
+  checklist below (no earlier image: none can boot). If it works, release v0.3.1
   (`docs/VERSIONING.md`); anything that fails is fixed and shipped as the next `-rc.N`.
 - **Next work without hardware**: little is left that can be proven without a router. Of
   the privilege separation, separate users for the confined daemons and routing the `owr`
@@ -195,7 +206,7 @@ the initramfs one included, so v0.2.0 would have mounted the router's existing
 alone when in doubt. In v0.2.1 owr-init starts the management API from `/usr/bin/owr-api`,
 which the image does not contain. None of this matters in practice: no image up to
 v0.3.1-rc.1 gets past its first mounts ("Resume here"). For the first hardware session use
-the release candidate after v0.3.1-rc.1.
+v0.3.1-rc.2.
 
 ## First hardware session (initramfs, nothing is written to flash)
 

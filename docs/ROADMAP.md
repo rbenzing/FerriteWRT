@@ -63,7 +63,7 @@ Open:
   nothing themselves; the applier service `owr-applyd` (`owr-apply serve`) installs the
   settings the API staged and converges the network with the daemon's leases, one request
   at a time, over a socket that takes three words and no content. Left:
-  - A boot on the router with both profiles on (the release candidate after v0.3.1-rc.1 is the one for it: a profile
+  - A boot on the router with both profiles on (v0.3.1-rc.2 is the rc for it: a profile
     that is too tight keeps the API from starting, and `sandbox.off` is the only way around
     it).
   - Confine the applier and `owr-apply boot`. Their capability set has to be found on the
