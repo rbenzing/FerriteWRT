@@ -14,8 +14,8 @@ use rustix::mount::{
 };
 
 use crate::mounts::{
-    MountFlag, MountStep, OLD_ROOT_DIR, PROBE_BYTES, PartlabelError, ProbeDecision, SourceSpec,
-    overlay_options, parse_source, probe_decision, resolve_partlabel,
+    MKFS_EXT4_BIN, MKFS_F2FS_BIN, MountFlag, MountStep, OLD_ROOT_DIR, PROBE_BYTES, PartlabelError,
+    ProbeDecision, SourceSpec, overlay_options, parse_source, probe_decision, resolve_partlabel,
 };
 
 /// A step that must succeed failed.
@@ -101,10 +101,10 @@ fn mkfs_if_needed(dev: &str, fstype: &str, disk: Option<&str>) -> Result<(), Ste
         SourceSpec::PartLabel(l) | SourceSpec::Plain(l) => l.rsplit('/').next().unwrap_or(l),
     };
     let status = match fstype {
-        "f2fs" => Command::new("/usr/sbin/mkfs.f2fs")
+        "f2fs" => Command::new(MKFS_F2FS_BIN)
             .args(["-f", "-l", label, &path])
             .status(),
-        _ => Command::new("/usr/sbin/mkfs.ext4")
+        _ => Command::new(MKFS_EXT4_BIN)
             .args(["-F", "-L", label, &path])
             .status(),
     };

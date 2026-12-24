@@ -36,9 +36,16 @@ pub const PPPD_BIN: &str = "/usr/sbin/pppd";
 pub const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
 /// Kernel module loader, executed directly (no shell).
 pub const KMODLOADER_BIN: &str = "/sbin/kmodloader";
+/// The shell of the rescue console (busybox).
+pub const SHELL_BIN: &str = "/bin/sh";
+/// The SSH server of the optional `dropbear` service. No image contains it yet
+/// (`build/openwrt/common.diffconfig`), so the service fails where it is turned on.
+pub const SSH_SERVER_BIN: &str = "/usr/sbin/dropbear";
 /// busybox `setsid`: gives a console program its own session and controlling terminal. std has
-/// no safe `setsid` for children (`pre_exec` is unsafe, which this crate forbids).
-pub const SETSID_BIN: &str = "/bin/setsid";
+/// no safe `setsid` for children (`pre_exec` is unsafe, which this crate forbids). busybox
+/// installs it to `/usr/bin`; up to v0.3.1-rc.1 this named `/bin/setsid`, which no image has,
+/// so the console shell ran without its own session.
+pub const SETSID_BIN: &str = "/usr/bin/setsid";
 
 /// argv for a program attached to the console. With `setsid` available the program becomes the
 /// leader of a new session and takes the console as its controlling terminal (`setsid -c`), so
@@ -86,7 +93,7 @@ pub fn kmodloader() -> ServiceSpec {
 
 /// Interactive shell on the console, restarted forever.
 pub fn rescue_shell() -> ServiceSpec {
-    let mut s = ServiceSpec::new("rescue-shell", &["/bin/sh"]);
+    let mut s = ServiceSpec::new("rescue-shell", &[SHELL_BIN]);
     s.restart = RestartPolicy::Always;
     s.console = true;
     s
@@ -165,7 +172,7 @@ pub fn build_services(ctx: &ServiceContext) -> Vec<ServiceSpec> {
         }
     }
     if ctx.ssh_enabled {
-        let mut ssh = ServiceSpec::new("dropbear", &["/usr/sbin/dropbear", "-F", "-R"]);
+        let mut ssh = ServiceSpec::new("dropbear", &[SSH_SERVER_BIN, "-F", "-R"]);
         ssh.restart = RestartPolicy::Always;
         ssh.optional = true;
         out.push(ssh);
@@ -264,6 +271,49 @@ mod tests {
                 "{program} not in {installed:?}"
             );
         }
+    }
+
+    /// The programs from the pinned tree that this project executes are exactly the ones the
+    /// image build requires in the image (`IMAGE_PROGRAMS` in `build/build-image.sh`), so a
+    /// path that is wrong here, or a program dropped from the image, fails the build and not
+    /// the first boot. The SSH server is the exception: no image has one yet.
+    #[test]
+    fn every_program_from_the_tree_is_required_in_the_image() {
+        let Some(script) = image_build_script() else {
+            return;
+        };
+        let mut required: Vec<&str> = script
+            .lines()
+            .find_map(|l| l.strip_prefix("IMAGE_PROGRAMS=("))
+            .and_then(|l| l.split(')').next())
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        required.sort_unstable();
+
+        let mut with_ssh = ctx();
+        with_ssh.ssh_enabled = true;
+        let mut failsafe = ctx();
+        failsafe.failsafe = true;
+        let mut executed: Vec<String> = [&with_ssh, &failsafe]
+            .into_iter()
+            .flat_map(build_services)
+            .map(|s| s.exec[0].clone())
+            .filter(|p| !p.rsplit('/').next().is_some_and(|n| n.starts_with("owr")))
+            .filter(|p| p != SSH_SERVER_BIN)
+            .collect();
+        executed.extend(
+            [
+                SETSID_BIN,
+                crate::mounts::MKFS_EXT4_BIN,
+                crate::mounts::MKFS_F2FS_BIN,
+                owr_common::paths::NFT_BIN,
+            ]
+            .map(str::to_owned),
+        );
+        executed.sort_unstable();
+        executed.dedup();
+        assert_eq!(executed, required);
     }
 
     #[test]
@@ -538,7 +588,11 @@ mod tests {
     #[test]
     fn console_programs_get_their_own_session_when_setsid_exists() {
         let exec = vec!["/bin/sh".to_owned()];
-        assert_eq!(console_argv(&exec, true), ["/bin/setsid", "-c", "/bin/sh"]);
+        // busybox installs setsid to /usr/bin (seen in the v0.3.1-rc.1 image).
+        assert_eq!(
+            console_argv(&exec, true),
+            ["/usr/bin/setsid", "-c", "/bin/sh"]
+        );
         assert_eq!(console_argv(&exec, false), ["/bin/sh"]);
         let two = vec!["/bin/sh".to_owned(), "-l".to_owned()];
         assert_eq!(console_argv(&two, true).len(), 4);

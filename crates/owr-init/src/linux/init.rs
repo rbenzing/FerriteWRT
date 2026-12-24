@@ -36,7 +36,7 @@ use crate::mounts::{
 };
 use crate::sandbox;
 use crate::services::{
-    APPLY_BIN, CHILD_PATH, SETSID_BIN, ServiceContext, build_services, console_argv,
+    APPLY_BIN, CHILD_PATH, SETSID_BIN, SHELL_BIN, ServiceContext, build_services, console_argv,
     ssh_enabled_marker,
 };
 
@@ -55,10 +55,10 @@ fn rescue(reason: &str, watchdog: Option<&Watchdog>) -> ! {
     loop {
         while let Ok(Some(_)) = wait(WaitOptions::NOHANG) {}
         // Own session (when setsid exists), so Ctrl-C on the console does not reach init.
-        let argv = console_argv(&["/bin/sh".to_owned()], Path::new(SETSID_BIN).exists());
+        let argv = console_argv(&[SHELL_BIN.to_owned()], Path::new(SETSID_BIN).exists());
         let (shell, shell_args) = argv
             .split_first()
-            .map_or(("/bin/sh", &[][..]), |(p, a)| (p, a));
+            .map_or((SHELL_BIN, &[][..]), |(p, a)| (p, a));
         match Command::new(shell)
             .args(shell_args)
             .env_clear()

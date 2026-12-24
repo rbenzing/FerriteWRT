@@ -21,6 +21,15 @@ touching a router.
   about an hour. Its downloads were checked with `owr release verify` and
   `owr upgrade --check` (the signature, every hash, and "FerriteWRT 0.3.1-rc.1 for
   glinet_gl-mt6000"), and its manifest names kernel 6.18.68 and the pinned OpenWrt commit.
+  The root filesystem inside its sysupgrade image was listed (868 entries): `/sbin/init` is
+  `owr-init`, and `kmodloader`, `dnsmasq`, `hostapd`, `pppd` with `pppoe.so`, `nft`, both
+  `mkfs` and the shell are where the code runs them; dropbear, uhttpd, rpcd, odhcpd,
+  odhcp6c, logd and apk are absent.
+  **Known defect in v0.3.1-rc.1 (and every image before it), found in that list:** the
+  console shell runs without `setsid` (the code named `/bin/setsid`, the image has
+  `/usr/bin/setsid`), so it has no controlling terminal and Ctrl-C is expected not to stop
+  a command: on these images run nothing in the rescue shell that does not end by itself
+  (`ping -c 3`, not `ping`). Fixed on `main`.
   Not checked yet: a boot. v0.3.1 follows once it boots; anything that fails is fixed and
   shipped as the next `-rc.N`.
 - **In v0.3.0 since rc.2** (see `CHANGELOG.md` `[0.3.0]`): the router binaries are
@@ -70,10 +79,18 @@ touching a router.
   at each boot, which of the confined daemons only the management API can read, and the
   sandbox keeps a daemon's signals from every process it did not start (init reboots on a
   signal too), so a taken-over dnsmasq, hostapd, pppd or `owr-netd` can no longer have init
-  reboot or upgrade the router. Not seen yet: what the rc image contains (it was built, not
-  unpacked), and any of this on a router.
+  reboot or upgrade the router. Not seen yet: any of this on a router.
+- **On `main` since v0.3.1-rc.1** (CHANGELOG `[Unreleased]`): the weekly check for known
+  CVEs in the C components (the `cve` workflow; it ran on the reference board's config and
+  on a pin update); the console shell's `setsid` path is fixed; the image build fails when
+  a program the Rust code runs is missing from the root filesystem (`IMAGE_PROGRAMS` in
+  `build/build-image.sh`, tied to the code by a test). That build check has not run yet:
+  the next release workflow run is its first. Also seen in the image list and not changed:
+  the optional SSH service runs `/usr/sbin/dropbear`, which no image contains, so turning
+  SSH on in the settings gives a failing service and no SSH.
 - **Waiting on the owner:** boot the v0.3.1-rc.1 initramfs image on the Flint 2 with the
-  checklist below (not v0.3.0: see its defect above). If it works, release v0.3.1
+  checklist below (not v0.3.0: see its defect above), minding its console defect, or tag
+  an rc.2 from `main` first, which has the fix. If it works, release v0.3.1
   (`docs/VERSIONING.md`); anything that fails is fixed and shipped as the next `-rc.N`.
 - **Next work without hardware**: little is left that can be proven without a router. Of
   the privilege separation, separate users for the confined daemons and routing the `owr`

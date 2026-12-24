@@ -29,8 +29,11 @@ rm` the three volumes to start clean.
 binaries + `sbin/init -> owr-init` + `boards/<board>.toml`; expands
 `build/openwrt/common.diffconfig` followed by `build/openwrt/<board>.diffconfig` and **fails
 if any line did not stick**; installs the kernel fragments (`kernel-config.fragment`, then
-`kernel-<target>.fragment` if present); builds; then verifies the kernel `.config` and that
-the rootfs `/sbin/init` is `owr-init`. No feeds are used. `--config-only` stops after the
+`kernel-<target>.fragment` if present); builds; then verifies the kernel `.config`, that
+the rootfs `/sbin/init` is `owr-init`, and that every program the Rust code executes from
+the tree's packages is an executable in the rootfs at the path the code uses
+(`IMAGE_PROGRAMS` in the script; a test in `owr-init` fails when the code and that list
+differ). No feeds are used. `--config-only` stops after the
 config checks (CI runs that for every board on every push).
 
 ## Outputs (`build/out/`)

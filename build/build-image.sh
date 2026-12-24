@@ -27,6 +27,10 @@ RUST_TARGET=""                    # from [soc] arch of the board file, below
 # Installed to /sbin; the build fails if one is missing. Paths must match owr-init's
 # services (owr_init::services::{APPLY_BIN, API_BIN}).
 REQUIRED_BINS=(owr-init owr-api owr-apply owr)
+# Programs from the pinned tree that the Rust code executes, by the path it uses.
+# verify_rootfs fails the build when one is not in the image, and a test in owr-init
+# (services.rs) fails when the code and this list differ.
+IMAGE_PROGRAMS=(/sbin/kmodloader /bin/sh /usr/bin/setsid /usr/sbin/mkfs.ext4 /usr/sbin/mkfs.f2fs /usr/sbin/dnsmasq /usr/sbin/hostapd /usr/sbin/pppd /usr/sbin/nft)
 # Where /etc/ppp/resolv.conf points: owr_common::paths::{RUN_DIR, PPP_RESOLV}.
 PPP_RESOLV_TARGET=/run/ferritewrt/resolv.conf.ppp
 
@@ -367,6 +371,15 @@ verify_rootfs() {
     [ -x "$root/sbin/$b" ] || die "$root/sbin/$b missing"
   done
   [ -f "$root/etc/ferritewrt/board.toml" ] || die "$root/etc/ferritewrt/board.toml missing"
+  # What the Rust code executes from the tree's packages. -x follows a relative symlink
+  # (hostapd -> wpad, sh -> busybox) inside the rootfs. An absolute one would be followed on
+  # the build host instead, so it is refused and not guessed at.
+  local link
+  for b in "${IMAGE_PROGRAMS[@]}"; do
+    link=$(readlink "$root$b" || true)
+    [[ $link != /* ]] || die "$b in the image rootfs is an absolute symlink to $link: this check cannot follow it"
+    [ -x "$root$b" ] || die "$b is not an executable in the image rootfs (found: $(ls -l "$root$b" 2>&1)); the Rust code runs it (IMAGE_PROGRAMS)"
+  done
   # The binaries that are in the image, not the ones that were built: static-PIE, hardened, and
   # each one starts under qemu-user.
   bash "$REPO_ROOT/scripts/check-binaries.sh" "$root/sbin" --run \
@@ -375,7 +388,7 @@ verify_rootfs() {
     || die "$root/usr/share/ferritewrt/release.pub missing or not keys/release.pub"
   [ "$(readlink "$root/etc/ppp/resolv.conf" || true)" = "$PPP_RESOLV_TARGET" ] \
     || die "$root/etc/ppp/resolv.conf is not a symlink to $PPP_RESOLV_TARGET (found: $(ls -l "$root/etc/ppp/resolv.conf" 2>&1)); PPPoE DNS would not reach dnsmasq"
-  log "rootfs check: /sbin/init -> owr-init, ${REQUIRED_BINS[*]} in /sbin, board.toml, release.pub and the pppd DNS link present"
+  log "rootfs check: /sbin/init -> owr-init, ${REQUIRED_BINS[*]} in /sbin, ${IMAGE_PROGRAMS[*]}, board.toml, release.pub and the pppd DNS link present"
 }
 
 # --- (g)(h) collect and summarise ------------------------------------------------

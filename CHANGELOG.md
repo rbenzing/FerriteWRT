@@ -29,6 +29,19 @@ All notable changes to FerriteWRT are recorded here. The format follows
   mt76), which is kernel code built from separate sources; the rest is OpenWrt's own
   programs, firmware files and the bootloader (`docs/BUILD.md`, the limits).
 
+- **The image build fails when a program the Rust code runs is not in the image.**
+  `build/build-image.sh` lists them (`IMAGE_PROGRAMS`: `kmodloader`, the shell, `setsid`,
+  both `mkfs`, `dnsmasq`, `hostapd`, `pppd`, `nft`) and checks each in the root filesystem
+  the images are cut from; a test fails when the code names a program that is not on the
+  list, or the list one the code does not run. Until now a wrong path showed on a router.
+
+### Fixed
+- **The console shell had no session of its own.** `owr-init` looked for `setsid` at
+  `/bin/setsid`; busybox installs it to `/usr/bin/setsid`, so the wrapper was skipped in
+  every image so far: the rescue shell shared init's session, had no controlling terminal
+  and Ctrl-C did not reach the program running in it. Found by listing the root filesystem
+  inside the published v0.3.1-rc.1 sysupgrade image, the first time an image was unpacked.
+
 ### Changed
 - The CI config job's board loop moved into `scripts/ci-configs.sh`, which the `cve`
   workflow shares.

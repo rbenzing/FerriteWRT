@@ -24,6 +24,10 @@ pub const DATA_MOUNT: &str = "/overlay";
 pub const NEW_ROOT: &str = "/mnt";
 /// Old root appears here (relative to the new root) after `pivot_root`.
 pub const OLD_ROOT_DIR: &str = "rom";
+/// Formats an f2fs data partition (f2fs-tools in the image).
+pub const MKFS_F2FS_BIN: &str = "/usr/sbin/mkfs.f2fs";
+/// Formats an ext4 data partition (e2fsprogs in the image).
+pub const MKFS_EXT4_BIN: &str = "/usr/sbin/mkfs.ext4";
 /// Filesystem used for the data partition when the board does not say.
 pub const DEFAULT_OVERLAY_FS: &str = "f2fs";
 /// Leading bytes that must be uniformly `0x00` or `0xFF` for a device to count as blank.
